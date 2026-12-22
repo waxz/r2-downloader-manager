@@ -770,7 +770,7 @@ const DL = {
     btn.disabled = true;
 
     try {
-      const data = await API.call('/api/jobs/init', { method:'POST', body:{ sourceUrl:url, filename:name, force } });
+      const data = await this.call('/api/jobs/init', { sourceUrl:url, filename:name, force });
 
       if (data.status === 'exists') {
         toast('File already exists ('+fmtSize(data.size)+')', 'info');
@@ -781,7 +781,7 @@ const DL = {
       const job = {
         jobId: data.jobId, filename: name, sourceUrl: url, mode: data.mode,
         totalSize: data.totalSize, status: 'downloading', startedAt: Date.now(),
-        completedParts: 0, totalParts: data.ranges?.length || 0, cpuTime: 0
+        completedParts: 0, totalParts: data.ranges?.length || 0, cpuTime: 0, ranges: data.ranges
       };
 
       this.jobs.unshift(job);
@@ -803,20 +803,67 @@ const DL = {
     btn.disabled = false;
   },
 
-  async pollSingle(job) {
-    const poll = setInterval(async () => {
+  // Job API call that waits out the server's per-minute request limit.
+  async call(path, body) {
+    for (;;) {
       try {
-        const s = await API.call('/api/jobs/status', { method:'POST', body:{ jobId:job.jobId }});
-        if (s.status === 'completed') {
+        return await API.call(path, { method:'POST', body:{ ...body } });
+      } catch(e) {
+        if (!e.message.startsWith('Too Many Requests')) throw e;
+        await new Promise(r=>setTimeout(r,10000));
+      }
+    }
+  },
+
+  settle(job, status, message) {
+    if (job.status !== 'downloading') return;
+    job.status = status;
+    job.speed = ''; job.eta = '';
+    this.saveJobs(); this.render();
+    if (status === 'completed') toast(job.filename+' downloaded!', 'success');
+    else if (status === 'failed') toast('Download failed: '+(message||'Unknown error'), 'error');
+  },
+
+  // Carries on the jobs that were still running when the page was closed.
+  resume() {
+    this.jobs.filter(j => j.status === 'downloading').forEach(j => this.resumeJob(j));
+  },
+
+  async resumeJob(job) {
+    if (job.status !== 'downloading') return;
+    let s;
+    try {
+      s = await this.call('/api/jobs/status', { jobId:job.jobId });
+    } catch {
+      // No API key yet, or offline: try again shortly.
+      setTimeout(() => this.resumeJob(job), 5000);
+      return;
+    }
+    if (s.status === 'idle') return this.settle(job, 'failed', 'Job no longer exists');
+    if (s.status !== 'downloading') return this.settle(job, s.status, s.error);
+    if (s.mode === 'single') return this.pollSingle(job);
+
+    const done = new Set(s.doneParts);
+    const ranges = [];
+    for (let p = 1; p <= s.totalParts; p++) {
+      if (done.has(p)) continue;
+      const start = (p-1) * s.partSize;
+      ranges.push({ partNumber:p, start, end: Math.min(start + s.partSize, s.totalSize) - 1 });
+    }
+    job.completedParts = done.size;
+    job.totalParts = s.totalParts;
+    this.render();
+    this.runParallel(job, ranges);
+  },
+
+  pollSingle(job) {
+    const poll = setInterval(async () => {
+      if (job.status !== 'downloading') return clearInterval(poll);
+      try {
+        const s = await this.call('/api/jobs/status', { jobId:job.jobId });
+        if (s.status !== 'downloading') {
           clearInterval(poll);
-          job.status = 'completed';
-          this.saveJobs(); this.render();
-          toast(job.filename + ' downloaded!', 'success');
-        } else if (s.status === 'failed') {
-          clearInterval(poll);
-          job.status = 'failed';
-          this.saveJobs(); this.render();
-          toast('Download failed: '+(s.error||''), 'error');
+          this.settle(job, s.status === 'idle' ? 'failed' : s.status, s.error);
         }
       } catch {}
     }, 3000);
@@ -826,70 +873,66 @@ const DL = {
     let idx = 0;
     const CONCURRENCY = 4;
     const startTime = Date.now();
+    let bytes = 0;
+    let remaining = ranges.reduce((n, r) => n + r.end - r.start + 1, 0);
+
+    // Stops the job and lets the server discard the parts it already has.
+    const fail = async (message) => {
+      if (job.status !== 'downloading') return;
+      this.settle(job, 'failed', message);
+      try { await this.call('/api/jobs/abort', { jobId:job.jobId }); } catch {}
+    };
 
     const next = async () => {
       while (idx < ranges.length) {
         if (job.status !== 'downloading') return;
         const range = ranges[idx++];
-        let retries = 0;
-        while (retries < 3) {
+        for (let attempt = 1; ; attempt++) {
           try {
-            const r = await API.call('/api/jobs/chunk', {
-              method:'POST',
-              body:{ jobId:job.jobId, partNumber:range.partNumber, start:range.start, end:range.end }
-            });
-            if (r.status === 'done') {
-              job.completedParts = (job.completedParts||0) + 1;
-              job.cpuTime = (job.cpuTime||0) + (r.cpuTime||0);
-              // Speed & ETA
-              const elapsed = (Date.now() - startTime) / 1000;
-              const bytes = job.completedParts * 20 * 1024 * 1024;
-              const speed = bytes / elapsed;
-              job.speed = fmtSize(speed)+'/s';
-              const remaining = job.totalSize - bytes;
-              if (speed > 0) { const secs = remaining/speed; job.eta = secs<60?Math.round(secs)+'s':Math.round(secs/60)+'m'; }
-              this.saveJobs(); this.render();
-              break;
-            } else if (r.status === 'failed') {
-              job.status = 'failed';
-              this.saveJobs(); this.render();
-              toast('Chunk failed: ' + (r.error || 'Unknown error'), 'error');
-              return;
-            }
+            const r = await this.call('/api/jobs/chunk', { jobId:job.jobId, partNumber:range.partNumber });
+            if (r.status !== 'done') throw new Error(r.error || 'Unknown error');
+            job.completedParts = Math.max(job.completedParts||0, r.completedParts);
+            job.cpuTime = (job.cpuTime||0) + (r.cpuTime||0);
+            // Speed & ETA
+            bytes += r.chunkSize;
+            remaining -= r.chunkSize;
+            const speed = bytes / ((Date.now() - startTime) / 1000);
+            job.speed = fmtSize(speed)+'/s';
+            if (speed > 0) { const secs = remaining/speed; job.eta = secs<60?Math.round(secs)+'s':Math.round(secs/60)+'m'; }
+            this.saveJobs(); this.render();
+            break;
           } catch(e) {
-            retries++;
-            if (retries >= 3) { job.status='failed'; this.saveJobs(); this.render(); toast('Chunk failed: '+e.message,'error'); return; }
-            await new Promise(r=>setTimeout(r,1000*retries));
+            if (job.status !== 'downloading') return;
+            if (attempt >= 3) return fail(e.message);
+            await new Promise(r=>setTimeout(r,1000*attempt));
           }
         }
       }
     };
 
-    const workers = Array.from({length:CONCURRENCY}, ()=>next());
-    await Promise.all(workers);
+    await Promise.all(Array.from({length:CONCURRENCY}, ()=>next()));
 
     if (job.status !== 'downloading') return;
 
     // Finalize
     try {
-      await API.call('/api/jobs/finish', { method:'POST', body:{ jobId:job.jobId }});
-      job.status = 'completed';
-      job.speed = ''; job.eta = '';
-      this.saveJobs(); this.render();
-      toast(job.filename+' downloaded!','success');
+      await this.call('/api/jobs/finish', { jobId:job.jobId });
+      this.settle(job, 'completed');
     } catch(e) {
-      job.status = 'failed';
-      this.saveJobs(); this.render();
-      toast('Finalize failed: '+e.message,'error');
+      fail(e.message);
     }
   },
 
   async abort(idx) {
     const job = this.jobs[idx];
     if (!job) return;
-    try { await API.call('/api/jobs/abort', { method:'POST', body:{ jobId:job.jobId }}); } catch {}
-    job.status = 'aborted';
-    this.saveJobs(); this.render();
+    try {
+      const r = await this.call('/api/jobs/abort', { jobId:job.jobId });
+      if (r.status === 'completed') return this.settle(job, 'completed');
+    } catch(e) {
+      return toast('Cancel failed: '+e.message, 'error');
+    }
+    this.settle(job, 'aborted');
     toast('Download cancelled','info');
   },
 
@@ -899,6 +942,7 @@ const DL = {
   }
 };
 DL.render();
+DL.resume();
 
 // ===========================================================================
 // UPLOAD MANAGER (UL)

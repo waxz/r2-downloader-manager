@@ -801,6 +801,10 @@ function getDownloadHeaders(obj, filename) {
   return headers;
 }
 
+const CHUNK = 20 * 1024 * 1024; // part size for parallel (ranged) downloads
+const STREAM_PART = 10 * 1024 * 1024; // buffer size when streaming multipart
+const MAX_SINGLE_PUT = 4.9 * 1024 * 1024 * 1024; // R2 caps one put() near 5 GiB
+
 // ============================================================================
 // DURABLE OBJECT: DownloadManager
 // ============================================================================
@@ -808,6 +812,10 @@ export class DownloadManager {
   constructor(state, env) {
     this.state = state;
     this.env = env;
+    // In-memory state of a single-stream download. Lost if the object is
+    // evicted or redeployed, which is how doStatus() detects a dead job.
+    this.running = false;
+    this.controller = null;
   }
 
   async fetch(request) {
@@ -835,8 +843,6 @@ export class DownloadManager {
 
   async doInit(request) {
     const { sourceUrl, filename, jobId } = await request.json();
-    const CHUNK = 20 * 1024 * 1024;
-
     let head = null;
     let totalSize = 0;
     let contentType = "application/octet-stream";
@@ -902,6 +908,8 @@ export class DownloadManager {
     }
 
     if (!rangeOk || totalSize === 0 || totalSize < CHUNK) {
+      this.running = true;
+      this.controller = new AbortController();
       await this.state.storage.put("status", {
         mode: "single",
         status: "downloading",
@@ -933,6 +941,7 @@ export class DownloadManager {
       sourceUrl,
       totalSize,
       totalParts: ranges.length,
+      partSize: CHUNK,
     });
     await this.state.storage.put("status", {
       mode: "parallel",
@@ -950,37 +959,70 @@ export class DownloadManager {
 
   async doChunk(request, cpuStart) {
     try {
-      const { partNumber, start, end } = await request.json();
+      const { partNumber } = await request.json();
       const job = await this.state.storage.get("job");
       if (!job) return jsonOk({ status: "failed", error: "No active job" });
       if (await this.state.storage.get("aborted"))
         return jsonOk({ status: "failed", error: "Job aborted" });
+      if (
+        !Number.isInteger(partNumber) ||
+        partNumber < 1 ||
+        partNumber > job.totalParts
+      )
+        return jsonOk({ status: "failed", error: "Invalid part number" });
+
+      // The byte range follows from the part number; the client's is ignored.
+      const partSize = job.partSize || CHUNK;
+      const start = (partNumber - 1) * partSize;
+      const end = Math.min(start + partSize, job.totalSize) - 1;
+      const chunkSize = end - start + 1;
+
+      const res = await fetch(job.sourceUrl, {
+        headers: { Range: `bytes=${start}-${end}`, "Accept-Encoding": "identity" },
+      });
+      // Only a 206 for exactly these bytes of the same-sized file will do: a
+      // 200 is the whole file, which would be stored as one part.
+      const range = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(
+        res.headers.get("content-range") || "",
+      );
+      const length = res.headers.get("content-length");
+      if (
+        res.status !== 206 ||
+        !range ||
+        Number(range[1]) !== start ||
+        Number(range[2]) !== end ||
+        (range[3] !== "*" && Number(range[3]) !== job.totalSize) ||
+        (length !== null && Number(length) !== chunkSize)
+      ) {
+        await res.body?.cancel();
+        return jsonOk({
+          status: "failed",
+          error: `Source did not return bytes ${start}-${end} (HTTP ${res.status})`,
+        });
+      }
 
       const mp = this.env.WEBDAV_STORAGE.resumeMultipartUpload(
         job.filename,
         job.uploadId,
       );
-      const res = await fetch(job.sourceUrl, {
-        headers: { Range: `bytes=${start}-${end}` },
-      });
-      if (res.status !== 206 && res.status !== 200) {
-        return jsonOk({
-          status: "failed",
-          error: "Range request failed: " + res.status,
-        });
-      }
-
       const part = await mp.uploadPart(partNumber, res.body);
+      if (await this.state.storage.get("aborted"))
+        return jsonOk({ status: "failed", error: "Job aborted" });
       await this.state.storage.put(`part_${partNumber}`, {
         partNumber,
         etag: part.etag,
       });
 
-      const chunkSize = end - start + 1;
+      // Counted from the stored parts, so a retried part is not counted twice.
+      const completedParts = (await this.state.storage.list({ prefix: "part_" }))
+        .size;
       const status = await this.state.storage.get("status");
-      if (status) {
-        status.completedParts = (status.completedParts || 0) + 1;
-        status.bytesDownloaded = (status.bytesDownloaded || 0) + chunkSize;
+      if (status?.status === "downloading") {
+        status.completedParts = completedParts;
+        status.bytesDownloaded = Math.min(
+          completedParts * partSize,
+          job.totalSize,
+        );
         await this.state.storage.put("status", status);
       }
 
@@ -988,6 +1030,7 @@ export class DownloadManager {
         status: "done",
         partNumber,
         chunkSize,
+        completedParts,
         cpuTime: performance.now() - cpuStart,
       });
     } catch (e) {
@@ -997,13 +1040,23 @@ export class DownloadManager {
 
   async doFinish() {
     const job = await this.state.storage.get("job");
-    if (!job) return jsonError("No active job", 404);
+    if (!job) {
+      // A repeated finish (lost response, second tab) is not an error.
+      const status = await this.state.storage.get("status");
+      if (status?.status === "completed")
+        return jsonOk({ status: "completed", filename: status.filename });
+      return jsonError("No active job", 404);
+    }
 
     const partEntries = await this.state.storage.list({ prefix: "part_" });
     const parts = Array.from(partEntries.values()).sort(
       (a, b) => a.partNumber - b.partNumber,
     );
-    if (!parts.length) return jsonError("No parts uploaded");
+    if (parts.length !== job.totalParts)
+      return jsonError(
+        `Download incomplete: ${parts.length} of ${job.totalParts} parts`,
+        409,
+      );
 
     const mp = this.env.WEBDAV_STORAGE.resumeMultipartUpload(
       job.filename,
@@ -1028,33 +1081,84 @@ export class DownloadManager {
 
   async doStatus() {
     const status = await this.state.storage.get("status");
-    return jsonOk(status || { status: "idle" });
+    if (!status) return jsonOk({ status: "idle" });
+    if (status.status !== "downloading") return jsonOk(status);
+
+    if (status.mode === "single" && !this.running) {
+      const failed = {
+        ...status,
+        status: "failed",
+        error: "Download was interrupted, start it again",
+      };
+      await this.state.storage.put("status", failed);
+      return jsonOk(failed);
+    }
+    if (status.mode === "parallel") {
+      // What a reloaded page needs to carry on where it left off.
+      const job = await this.state.storage.get("job");
+      const parts = await this.state.storage.list({ prefix: "part_" });
+      return jsonOk({
+        ...status,
+        partSize: job?.partSize || CHUNK,
+        doneParts: Array.from(parts.values(), (p) => p.partNumber),
+      });
+    }
+    return jsonOk(status);
   }
 
   async doAbort() {
+    const status = await this.state.storage.get("status");
+    // Too late to cancel: the file is already stored.
+    if (status?.status === "completed") return jsonOk({ status: "completed" });
+
     await this.state.storage.put("aborted", true);
+    this.controller?.abort();
     const job = await this.state.storage.get("job");
     if (job) {
       try {
-        this.env.WEBDAV_STORAGE.resumeMultipartUpload(
+        await this.env.WEBDAV_STORAGE.resumeMultipartUpload(
           job.filename,
           job.uploadId,
         ).abort();
-      } catch {}
+      } catch (e) {
+        console.warn("doAbort multipart abort failed:", e.message);
+      }
     }
-    await this.state.storage.put("status", { status: "aborted" });
+    await this.state.storage.put("status", { ...status, status: "aborted" });
     await this.state.storage.delete("job");
     return jsonOk({ status: "aborted" });
   }
 
   async singleStream(sourceUrl, filename, contentType) {
+    const signal = this.controller?.signal;
+    const options = {
+      httpMetadata: { contentType },
+      customMetadata: { source: sourceUrl, timestamp: Date.now().toString() },
+    };
     try {
-      const res = await fetch(sourceUrl);
-      const body = await res.arrayBuffer();
-      await this.env.WEBDAV_STORAGE.put(filename, body, {
-        httpMetadata: { contentType },
-        customMetadata: { source: sourceUrl, timestamp: Date.now().toString() },
+      const res = await fetch(sourceUrl, {
+        signal,
+        headers: { "Accept-Encoding": "identity" },
       });
+      if (res.status !== 200) {
+        await res.body?.cancel();
+        throw new Error(`Source returned HTTP ${res.status}`);
+      }
+      signal?.throwIfAborted();
+
+      const encoding = res.headers.get("content-encoding");
+      const length =
+        !encoding || encoding === "identity"
+          ? Number(res.headers.get("content-length")) || 0
+          : 0;
+      if (!res.body) {
+        await this.env.WEBDAV_STORAGE.put(filename, "", options);
+      } else if (length > 0 && length <= MAX_SINGLE_PUT) {
+        // Known length: R2 takes the stream as it arrives, in one operation.
+        await this.env.WEBDAV_STORAGE.put(filename, res.body, options);
+      } else {
+        await this.streamMultipart(res.body, filename, options, length, signal);
+      }
       await this.state.storage.put("status", {
         mode: "single",
         status: "completed",
@@ -1062,12 +1166,71 @@ export class DownloadManager {
         finished: Date.now(),
       });
     } catch (e) {
-      await this.state.storage.put("status", {
-        mode: "single",
-        status: "failed",
+      // A cancelled download keeps the "aborted" status doAbort() wrote.
+      if (!(await this.state.storage.get("aborted"))) {
+        await this.state.storage.put("status", {
+          mode: "single",
+          status: "failed",
+          filename,
+          error: e.message,
+        });
+      }
+    } finally {
+      this.running = false;
+    }
+  }
+
+  // For sources with no usable length (or too big for one put): holds one
+  // part in memory at a time.
+  async streamMultipart(body, filename, options, expected, signal) {
+    const reader = body.getReader();
+    const parts = [];
+    let upload = null;
+    let buffer = new Uint8Array(STREAM_PART);
+    let used = 0;
+    let total = 0;
+    const flush = async () => {
+      upload ??= await this.env.WEBDAV_STORAGE.createMultipartUpload(
         filename,
-        error: e.message,
-      });
+        options,
+      );
+      parts.push(
+        await upload.uploadPart(parts.length + 1, buffer.subarray(0, used)),
+      );
+      buffer = new Uint8Array(STREAM_PART);
+      used = 0;
+    };
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        signal?.throwIfAborted();
+        if (done) break;
+        total += value.byteLength;
+        for (let offset = 0; offset < value.byteLength; ) {
+          const n = Math.min(STREAM_PART - used, value.byteLength - offset);
+          buffer.set(value.subarray(offset, offset + n), used);
+          used += n;
+          offset += n;
+          if (used === STREAM_PART) await flush();
+        }
+      }
+      if (expected && total !== expected)
+        throw new Error(`Source ended early: ${total} of ${expected} bytes`);
+      if (!upload) {
+        await this.env.WEBDAV_STORAGE.put(
+          filename,
+          buffer.subarray(0, used),
+          options,
+        );
+        return;
+      }
+      if (used) await flush();
+      signal?.throwIfAborted();
+      await upload.complete(parts);
+    } catch (e) {
+      await upload?.abort();
+      await reader.cancel().catch(() => {});
+      throw e;
     }
   }
 }

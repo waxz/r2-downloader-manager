@@ -6,8 +6,8 @@ This tool allows you to fetch large files from remote URLs and stream them direc
 
 ## ✨ Features
 
-*   **🚀 Streaming Uploads:** Pipes remote `fetch` bodies directly to R2 using `TransformStream`. Never holds the full file in memory.
-*   **💰 Cost Optimized:** Uses `FixedLengthStream` to ensure R2 counts the upload as **1 Class A Operation** (instead of hundreds of multipart chunks).
+*   **🚀 Streaming Uploads:** Sends remote `fetch` bodies to R2 as they arrive. Never holds the full file in memory.
+*   **💰 Cost Optimized:** A source with a known length and no range support is stored with **1 Class A Operation**; other downloads use multipart upload.
 *   **🔄 Background Processing:** Uses **Durable Objects** to keep downloads running reliably in the background, even if the client disconnects.
 *   **💾 Smart Caching:** Checks if a file already exists in R2 before starting a download to save bandwidth and operations.
 *   **🖥️ Admin Dashboard:** Built-in HTML/JS Single Page Application (SPA) to manage downloads, view history, and delete files.
@@ -114,12 +114,9 @@ Visit your worker URL in a browser:
 
 ## 🧠 How it Works
 
-1.  **The Pipeline:**
-    `Remote URL` -> `fetch()` -> `TransformStream (Counting)` -> `FixedLengthStream` -> `R2 put()`
-2.  **Memory Safety:**
-    By using streams, the Worker never loads the file into RAM. It only holds a tiny chunk (approx 64KB) at any given millisecond.
-3.  **Durable Object Life:**
-    We use `state.waitUntil()` inside the Durable Object. This tells Cloudflare "Don't freeze this instance, I'm doing work," allowing the download to continue even after the HTTP response is sent to the user.
+1.  **Ranged sources (20MB and up):** the browser requests 20MB parts, four at a time, and finishes the multipart upload once every part is stored. If the page is closed, it resumes the missing parts when reopened.
+2.  **Other sources:** a **Durable Object** streams the body to R2 in the background. With a known length it goes straight into one `put()`; otherwise it is uploaded in 10MB parts.
+3.  **Failures:** a non-200 source response (or anything but the requested range for a part) fails the job without storing a file. A background download lost to a restart is reported as failed.
 
 ## 📝 License
 
@@ -250,12 +247,12 @@ curl -X PUT "url" --data-binary @file.zip
 
 **Solution:** The API now handles this automatically. If using share links, make sure the filename doesn't have leading slashes.
 
-### 3. Unknown Content-Length Error
-**Symptom:** `Cannot download: source does not support Range requests and Content-Length is unknown`
+### 3. "Source returned HTTP ..." Error
+**Symptom:** The download fails with a status code.
 
-**Cause:** Remote server doesn't provide file size (live streams, chunked encoding).
+**Cause:** The remote server refused the request (bad or expired link, login required).
 
-**Solution:** Use a source with known file size, or download directly to R2 using a different method.
+**Solution:** Check that the URL downloads directly without cookies or a login.
 
 ### 4. File Not Found
 **Symptom:** `Not found` when trying to get/download file.
