@@ -338,3 +338,33 @@ test("OPTIONS /mcp preflight returns 204 with CORS headers", async () => {
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
   assert.equal(await res.text(), "");
 });
+
+test("a non-ASCII filename can be downloaded and shared", async () => {
+  const env = createMockEnv();
+  const name = "/报告 'final'.txt";
+  await api(env, "/api/upload?filename=" + encodeURIComponent(name), {
+    method: "PUT",
+    body: "content",
+  });
+
+  const got = await worker.fetch(
+    authedRequest(env, "https://example.com/get/" + encodeURIComponent(name.slice(1))),
+    env,
+  );
+  assert.equal(got.status, 200);
+  assert.match(
+    got.headers.get("content-disposition"),
+    /filename\*=UTF-8''%E6%8A%A5%E5%91%8A/,
+  );
+
+  const share = await api(env, "/api/shares/create", {
+    method: "POST",
+    body: JSON.stringify({ filename: name, hours: 1 }),
+  });
+  assert.equal(share.status, 200);
+  const res = await worker.fetch(
+    new Request("https://example.com" + (await share.json()).url),
+    env,
+  );
+  assert.equal(await res.text(), "content");
+});

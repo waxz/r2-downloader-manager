@@ -768,7 +768,9 @@ async function handleCreateShare(request, env) {
   const code =
     customCode || crypto.randomUUID().replace(/-/g, "").substring(0, 8);
   const expires = hours >= 999 ? null : Date.now() + hours * 3600000;
-  const token = btoa(body.filename)
+  // btoa() only takes Latin-1, so encode the name as UTF-8 first.
+  const bytes = new TextEncoder().encode(body.filename);
+  const token = btoa(String.fromCharCode(...bytes))
     .replace(/=/g, "")
     .replace(/\+/g, "-")
     .replace(/\//g, "_");
@@ -792,9 +794,13 @@ async function handleCreateShare(request, env) {
 function getDownloadHeaders(obj, filename) {
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
+  // Header values must be ASCII: a plain fallback, plus the real name encoded.
+  const name = baseName(filename);
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+  const encoded = encodeURIComponent(name).replace(/'/g, "%27");
   headers.set(
     "Content-Disposition",
-    `attachment; filename="${baseName(filename)}"`,
+    `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`,
   );
   headers.set("Content-Length", String(obj.size));
   headers.set("Cache-Control", "no-store");
