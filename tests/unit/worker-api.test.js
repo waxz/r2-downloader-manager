@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../../src/_worker.js";
-import { createMockEnv, authedRequest, basicAuthHeader } from "./mockStorage.js";
+import { createMockEnv, authedRequest } from "./mockStorage.js";
 
 function api(env, path, init = {}) {
   const headers = new Headers(init.headers || {});
@@ -84,7 +84,7 @@ test("GET /api/files/info returns size and metadata for an uploaded file", async
   assert.equal(data.size, 5);
 });
 
-test("POST /api/files/rename moves the file and its _meta sidecar", async () => {
+test("POST /api/files/rename moves the file", async () => {
   const env = createMockEnv();
   await api(env, "/api/upload?filename=/old.txt", {
     method: "PUT",
@@ -111,7 +111,7 @@ test("POST /api/files/rename moves the file and its _meta sidecar", async () => 
   assert.equal(stale.status, 404);
 });
 
-test("POST /api/files/move relocates the file and its _meta sidecar", async () => {
+test("POST /api/files/move relocates the file", async () => {
   const env = createMockEnv();
   await api(env, "/api/upload?filename=/src.txt", {
     method: "PUT",
@@ -175,6 +175,8 @@ test("POST /api/files/delete removes the file's content and _meta sidecar", asyn
     method: "PUT",
     body: "bye",
   });
+  // Sidecar as written by older versions.
+  await env.WEBDAV_STORAGE.put("/gone.txt_meta", "{}");
 
   const del = await api(env, "/api/files/delete", {
     method: "POST",
@@ -217,6 +219,9 @@ test("POST /api/files/delete with a prefix removes a folder's contents at every 
     method: "POST",
     body: JSON.stringify({ path: "/docs/sub" }),
   });
+  // Markers as written by older versions.
+  for (const key of ["/docs/sub/nested.txt_meta", "/docs_dir", "/docs/sub_dir"])
+    await env.WEBDAV_STORAGE.put(key, "{}");
 
   // Deleting via the one-level listing the frontend has (only "/docs/top.txt"
   // and the "/docs/sub/" subfolder, not what's inside it) used to leave
@@ -291,59 +296,19 @@ test("GET / from a browser serves the admin frontend", async () => {
   assert.match(await res.text(), /mock frontend/);
 });
 
-test("GET / from a WebDAV client (non-browser User-Agent, no credentials yet) gets a Basic-Auth challenge, not the frontend", async () => {
+test("GET / serves the frontend to any client, and other paths are 404", async () => {
   const env = createMockEnv();
-  const res = await worker.fetch(
-    new Request("https://example.com/", {
-      headers: { "User-Agent": "Microsoft-WebDAV-MiniRedir/10.0.19045" },
-    }),
+  const root = await worker.fetch(new Request("https://example.com/"), env);
+  assert.equal(root.status, 200);
+  assert.match(await root.text(), /mock frontend/);
+
+  const other = await worker.fetch(
+    new Request("https://example.com/some/file.txt", { method: "PUT", body: "x" }),
     env,
   );
-  // Serving the frontend's HTML here instead of a proper 401 challenge is
-  // exactly what stopped WebDAV clients from being able to mount "/": they
-  // never learn the server wants Basic Auth, and the response carries none
-  // of the DAV capability headers a client checks for.
-  assert.equal(res.status, 401);
-  assert.match(res.headers.get("WWW-Authenticate") || "", /Basic/);
-  assert.ok(res.headers.get("DAV"), "must advertise DAV capability");
-  const body = await res.text();
-  assert.ok(!body.includes("mock frontend"));
+  assert.equal(other.status, 404);
+  assert.equal(await env.WEBDAV_STORAGE.head("/some/file.txt"), null);
 });
-
-test("GET / with WebDAV Basic Auth credentials reaches WebDAV even with a browser-like User-Agent", async () => {
-  const env = createMockEnv();
-  const res = await worker.fetch(
-    new Request("https://example.com/", {
-      headers: {
-        "User-Agent": "Mozilla/5.0",
-        Authorization: basicAuthHeader("demo", "demo"),
-      },
-    }),
-    env,
-  );
-  const body = await res.text();
-  assert.ok(
-    !body.includes("mock frontend"),
-    "a request carrying WebDAV credentials must never be routed to the frontend",
-  );
-});
-
-test("HEAD / with valid WebDAV credentials returns a real WebDAV response, not the frontend", async () => {
-  const env = createMockEnv();
-  const res = await worker.fetch(
-    new Request("https://example.com/", {
-      method: "HEAD",
-      headers: {
-        "User-Agent": "Microsoft-WebDAV-MiniRedir/10.0.19045",
-        Authorization: basicAuthHeader("demo", "demo"),
-      },
-    }),
-    env,
-  );
-  assert.equal(res.status, 200);
-});
-
-// --- CORS ---
 
 test("OPTIONS /api preflight returns 204 with CORS headers", async () => {
   const env = createMockEnv();
@@ -372,20 +337,4 @@ test("OPTIONS /mcp preflight returns 204 with CORS headers", async () => {
   assert.equal(res.status, 204);
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
   assert.equal(await res.text(), "");
-});
-
-test("WebDAV OPTIONS response carries CORS headers alongside DAV headers", async () => {
-  const env = createMockEnv();
-  const res = await worker.fetch(
-    new Request("https://example.com/", {
-      method: "OPTIONS",
-      headers: { Authorization: basicAuthHeader("demo", "demo") },
-    }),
-    env,
-  );
-  // WebDAV OPTIONS must still carry DAV capability header.
-  assert.ok(res.headers.get("dav"), "DAV header must be present");
-  // And CORS headers must be present too.
-  assert.equal(res.headers.get("access-control-allow-origin"), "*");
-  assert.ok(res.headers.get("access-control-allow-methods").includes("PROPFIND"));
 });

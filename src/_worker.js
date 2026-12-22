@@ -25,35 +25,14 @@ function decodeRequestValue(value) {
 function ensureLeadingSlash(value) {
   return normalizeStoragePath(value);
 }
-// Distinguishes a browser navigating to "/" (which should see the admin
-// frontend) from a WebDAV client mounting "/" as its root (which needs the
-// real WebDAV response — a directory listing, or a 401 Basic-Auth challenge
-// carrying the DAV capability headers — to be able to connect at all).
-// Mirrors the same heuristic fetch_webdav's own auth layer already uses
-// (see the User-Agent check next to verifyWebDAVCredentials in webdav.js)
-// so both layers agree on who counts as a browser.
-function looksLikeBrowserRequest(request) {
-  // A request already carrying WebDAV Basic Auth credentials (e.g. a
-  // client reconnecting with cached credentials) is unambiguously a
-  // WebDAV client, regardless of what its User-Agent claims.
-  const authHeader = request.headers.get("Authorization") || "";
-  if (authHeader.startsWith("Basic ")) return false;
-  const userAgent = request.headers.get("User-Agent") || "";
-  return /Mozilla|Chrome|Safari/i.test(userAgent);
-}
 import {
-  fetch_webdav,
   normalizeStoragePath,
-  normalizeStorageKey,
   joinStoragePath,
-  ensureR2CompatibleStorage,
-  getParentPath,
   getSettings,
   saveSettings,
   DEFAULT_SETTINGS,
   timingSafeEqual,
-  normalizeWebdavRoot,
-} from "./webdav.js";
+} from "./storage.js";
 import { fetch_mcp } from "./mcp.js";
 
 import { checkRateAndBan, recordAuthResult } from './security.js';
@@ -79,43 +58,6 @@ const REPO_NAME = "r2-downloader-manager";
 // MAIN WORKER
 // ============================================================================
 
-async function ensureWorkerStorage(env) {
-  if (env && env.WEBDAV_STORAGE) {
-    ensureR2CompatibleStorage(env);
-  }
-}
-
-// WebDAV (src/webdav.js) recognizes a directory exclusively via a "<path>_dir"
-// marker key — it has no concept of the REST API's own ".emptydir" convention
-// or of inferring directories from real nested keys. Writes coming from this
-// file (uploads, mkdir) must create these markers themselves, for every
-// ancestor up to and including `dirPath`, or the directory becomes invisible
-// to WebDAV clients (PROPFIND, GET-as-directory-listing) even though the
-// file manager can see it fine via R2's native prefix/delimiter grouping.
-async function ensureWebDAVDirMarkers(env, dirPath) {
-  const now = new Date().toISOString();
-  let dir = dirPath;
-  while (dir && dir !== "/") {
-    await env.WEBDAV_STORAGE.put(
-      `${dir}_dir`,
-      JSON.stringify({
-        type: "directory",
-        createdAt: now,
-        modifiedAt: now,
-      }),
-    );
-    dir = getParentPath(dir);
-  }
-  await env.WEBDAV_STORAGE.put(
-    `/_dir`,
-    JSON.stringify({
-      type: "directory",
-      createdAt: now,
-      modifiedAt: now,
-    }),
-  );
-}
-
 // Thrown by the storage-operation helpers below to carry the HTTP status
 // their caller should respond with (404 for "not found", 409 for "already
 // exists", etc.) through a single generic try/catch, rather than every
@@ -130,8 +72,7 @@ export class ApiError extends Error {
 
 // Shared by the REST /api/files/delete route and the MCP delete_file/
 // delete_directory tools. `keys` are deleted along with their "_meta"
-// sidecar; `prefixes` are folders, deleted recursively (however deep) the
-// same way WebDAV's own recursive COPY/MOVE walk a subtree, since a
+// sidecar; `prefixes` are folders, deleted recursively (however deep), since a
 // caller's one-level view of a folder isn't enough to enumerate everything
 // under it.
 export async function deleteFilesAndFolders(env, { keys = [], prefixes = [] } = {}) {
@@ -163,9 +104,7 @@ export async function deleteFilesAndFolders(env, { keys = [], prefixes = [] } = 
 }
 
 // Shared by the REST /api/files/mkdir route and the MCP create_directory
-// tool: writes both the ".emptydir" marker (used by /api/files' listing)
-// and the WebDAV "_dir" markers (see ensureWebDAVDirMarkers), so a folder
-// created either way is visible everywhere.
+// tool: an empty folder is represented by its ".emptydir" marker.
 export async function createDirectory(env, path) {
   const folderPath = normalizeStoragePath(path);
   const folderKey =
@@ -175,7 +114,6 @@ export async function createDirectory(env, path) {
   await env.WEBDAV_STORAGE.put(markerKey, new Uint8Array(0), {
     customMetadata: { type: "folder" },
   });
-  await ensureWebDAVDirMarkers(env, folderPath);
   return { created: folderKey };
 }
 
@@ -186,12 +124,6 @@ export async function writeFile(env, path, bytes, contentType = "application/oct
     httpMetadata: { contentType, contentLength: bytes.length },
     customMetadata: { source: "upload", timestamp: Date.now().toString() },
   });
-  const now = new Date().toISOString();
-  await env.WEBDAV_STORAGE.put(
-    `${filename}_meta`,
-    JSON.stringify({ type: "file", size: bytes.length, modifiedAt: now, contentType }),
-  );
-  await ensureWebDAVDirMarkers(env, getParentPath(filename));
   return { status: "uploaded", filename, size: bytes.length };
 }
 
@@ -237,8 +169,7 @@ export async function getFileInfo(env, key) {
 
 async function fetch_api(request, env) {
   try {
-    await ensureWorkerStorage(env);
-    const url = new URL(request.url);
+      const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
 
@@ -260,8 +191,6 @@ async function fetch_api(request, env) {
         repoName: REPO_NAME,
         siteTitle: settings.siteTitle,
         maintenanceMode: settings.maintenanceMode,
-        webdavEnabled: settings.webdavEnabled,
-        webdavRootPath: normalizeWebdavRoot(settings.webdavRootPath),
       });
     }
 
@@ -270,9 +199,7 @@ async function fetch_api(request, env) {
     // this used to skip the check entirely and leave every file/job/share
     // operation open to anyone who could reach the worker. Instead, treat
     // "not configured" the same as "wrong key" — deny access — so the
-    // management API is never accidentally exposed unauthenticated. This
-    // mirrors WebDAV's own fail-closed behavior when its credentials aren't
-    // configured (see verifyWebDAVCredentials in webdav.js).
+    // management API is never accidentally exposed unauthenticated.
     const authKey = env.AUTH_KEY || env.APIKEYSECRET;
     // Prefer the header: some routes (e.g. /api/files/info) have their own
     // "key" query parameter for an unrelated purpose (the storage key being
@@ -517,18 +444,14 @@ async function fetch_api(request, env) {
 // ============================================================================
 // CORS
 // ============================================================================
-// A single set of headers applied to every response from every handler so
-// browser-based clients (web UIs, Claude.ai, custom dashboards) can call the
-// API, MCP, and WebDAV endpoints cross-origin. The broad method/header lists
-// cover REST, MCP (POST + x-api-key), and WebDAV (PROPFIND, COPY, MOVE, …)
-// in one place rather than duplicating across handlers.
+// A single set of headers applied to every API and MCP response so
+// browser-based clients (web UIs, Claude.ai, custom dashboards) can call them
+// cross-origin.
 export const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods":
-    "GET, HEAD, POST, PUT, DELETE, OPTIONS, COPY, MOVE, MKCOL, PROPFIND, PROPPATCH, LOCK, UNLOCK",
-  "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, x-api-key, Depth, Destination, Overwrite, DAV, If",
-  "Access-Control-Expose-Headers": "DAV, Allow, Content-Length, Content-Type, ETag",
+  "Access-Control-Allow-Methods": "GET, HEAD, POST, PUT, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, x-api-key",
+  "Access-Control-Expose-Headers": "Content-Length, Content-Type, ETag",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -553,10 +476,6 @@ export default {
       if (rateCheck instanceof Response) return rateCheck;
 
       // CORS preflight: browsers send OPTIONS before any cross-origin request.
-      // /api and /mcp have no OPTIONS semantics of their own, so we answer
-      // immediately with 204. WebDAV *does* use OPTIONS to advertise DAV
-      // capabilities, so we let fetch_webdav handle it and add CORS headers
-      // to its response via withCors() below.
       if (
         method === "OPTIONS" &&
         (path.startsWith("/api") || path === "/mcp" || path.startsWith("/get/") || path.startsWith("/s/"))
@@ -569,31 +488,21 @@ export default {
 
       //-- API
       // "/get/<name>" is a plain, API-key-gated download link handled inside
-      // fetch_api (see below); it must be routed there explicitly or it
-      // falls through to the WebDAV handler further down, which would
-      // instead require WebDAV Basic Auth and treat "get" as a literal
-      // folder name in the file tree.
+      // fetch_api.
       if (path.startsWith("/api") || path.startsWith("/get/"))
         return withCors(await fetch_api(request, env));
 
       // MCP (Model Context Protocol) server: lets an MCP client (e.g. an
       // AI agent) list/read/write/delete/move files in this bucket as
-      // tools, over the same API key auth /api/* uses. Routed explicitly
-      // for the same reason "/get/" is above — otherwise it falls through
-      // to WebDAV, which would require Basic Auth and treat "mcp" as a
-      // literal folder name.
+      // tools, over the same API key auth /api/* uses.
       if (path === "/mcp") return withCors(await fetch_mcp(request, env));
 
       if (
         (path === "/" || path === "/index.html") &&
-        ["GET", "HEAD"].includes(method) &&
-        looksLikeBrowserRequest(request)
+        ["GET", "HEAD"].includes(method)
       ) {
         return env.ASSETS.fetch(request);
       }
-
-      //-- Webdav (OPTIONS passes through here so DAV capability headers are preserved)
-      if (path.startsWith("/")) return withCors(await fetch_webdav(request, env));
 
       return withCors(jsonError("Not Found: " + path, 404));
     } catch (e) {
@@ -606,7 +515,6 @@ export default {
 // Route Handlers
 // ============================================================================
 async function handlePublicShare(url, env) {
-  await ensureWorkerStorage(env);
   const settings = await getSettings(env);
   if (settings.maintenanceMode) {
     return new Response("Service is currently in maintenance mode", { status: 503 });
@@ -653,7 +561,7 @@ export async function handleListFiles(url, env) {
   // keeps the delimiter grouping relative to it, exactly like it already is
   // for any non-root prefix below.
   let storagePrefix =
-    normalizedPrefix === "/" ? "/" : normalizeStorageKey(normalizedPrefix);
+    normalizedPrefix === "/" ? "/" : normalizeStoragePath(normalizedPrefix);
   if (storagePrefix && delimiter && !storagePrefix.endsWith("/")) {
     storagePrefix += "/";
   }

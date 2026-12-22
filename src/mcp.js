@@ -5,7 +5,7 @@
 // delete/move/copy — over the Streamable HTTP transport
 // (https://modelcontextprotocol.io/specification), so an MCP client (an AI
 // agent, Claude Desktop, etc.) can browse and manage the same bucket the
-// WebDAV and REST APIs already do. A single POST endpoint (/mcp, wired up in
+// REST API already does. A single POST endpoint (/mcp, wired up in
 // _worker.js) accepts JSON-RPC 2.0 requests and returns a JSON-RPC response
 // directly — no SSE/session-id machinery, since every tool call here
 // completes in one request/response with nothing to stream.
@@ -13,8 +13,8 @@
 // The actual storage operations are NOT reimplemented here: every tool is a
 // thin wrapper around the same helpers _worker.js's REST routes use
 // (handleListFiles, deleteFilesAndFolders, relocateFile, ...), so behavior
-// (path normalization, WebDAV directory-marker upkeep, error semantics)
-// stays identical across WebDAV, REST and MCP rather than drifting apart.
+// (path normalization, folder markers, error semantics)
+// stays identical across REST and MCP rather than drifting apart.
 import {
   ApiError,
   handleListFiles,
@@ -25,7 +25,8 @@ import {
   relocateFile,
   getFileInfo,
 } from "./_worker.js";
-import { normalizeStoragePath, timingSafeEqual } from "./webdav.js";
+import { normalizeStoragePath, timingSafeEqual } from "./storage.js";
+import { recordAuthResult } from "./security.js";
 
 const PROTOCOL_VERSION = "2024-11-05";
 const SERVER_NAME = "r2-file-manager";
@@ -710,13 +711,10 @@ export async function fetch_mcp(request, env) {
   const url = new URL(request.url);
   const providedKey = request.headers.get("x-api-key") || url.searchParams.get("key");
   if (!authKey || !providedKey || !(await timingSafeEqual(providedKey, authKey))) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-
     recordAuthResult(request, false);
-
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
   recordAuthResult(request, true);
-
 
   let body;
   try {

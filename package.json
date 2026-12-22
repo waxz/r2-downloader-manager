@@ -1,5 +1,5 @@
 {
-	"name": "r2-webdav",
+	"name": "r2-downloader",
 	"version": "1.1.0",
 	"private": true,
 	"scripts": {
@@ -7,7 +7,7 @@
 		"dev-page": "wrangler pages dev",
 		"dev-worker": "wrangler dev -c ./wrangler.workers.toml",
 		"start": "wrangler dev",
-		"test:python": "python3 -m unittest -q tests.test_webdav_and_download",
+		"test:python": "python3 -m unittest -q tests.test_file_api",
 		"test:unit": "node --test --test-concurrency=1 tests/unit/*.test.js",
 		"test": "npm run test:unit",
 		"format": "prettier . --write",
@@ -19,8 +19,5 @@
 		"typescript": "^5.0.4",
 		"wrangler": "^4.15.2"
 	},
-	"type": "module",
-	"dependencies": {
-		"@xmldom/xmldom": "^0.8.11"
-	}
+	"type": "module"
 }

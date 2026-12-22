@@ -266,7 +266,7 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
     </header>
 
     <div class="content">
-      <div class="maintenance-banner" id="maintenanceBanner">🛠️ Maintenance mode is active — public access and WebDAV are temporarily blocked.</div>
+      <div class="maintenance-banner" id="maintenanceBanner">🛠️ Maintenance mode is active — public share links are temporarily blocked.</div>
 
       <!-- Downloads Panel -->
       <div class="panel active" id="p-downloads">
@@ -372,14 +372,9 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
             <button class="btn btn-ghost btn-sm" onclick="SYS.checkUpdate(true)">Check for updates</button>
           </div>
           <div class="stat-card">
-            <div class="stat-label">WebDAV Access</div>
-            <div class="stat-value"><span class="badge" id="adminWebdavStatus">—</span></div>
-            <div class="stat-sub">Basic-Auth protected access (e.g. for Windows/macOS/rclone clients), rooted at <code id="adminWebdavRoot">/</code></div>
-          </div>
-          <div class="stat-card">
             <div class="stat-label">Maintenance Mode</div>
             <div class="stat-value"><span class="badge" id="adminMaintenanceStatus">—</span></div>
-            <div class="stat-sub">Blocks public share links + WebDAV; this Admin panel stays reachable</div>
+            <div class="stat-sub">Blocks public share links; this Admin panel stays reachable</div>
           </div>
         </div>
 
@@ -392,35 +387,13 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
               <div class="hint">Shown in the sidebar brand area</div>
             </div>
             <div class="field">
-              <label>Max upload size (MB)</label>
-              <input type="number" id="setMaxUpload" min="1" max="5000">
-              <div class="hint">Applies to WebDAV PUT uploads</div>
-            </div>
-            <div class="field">
-              <label>Rate limit (requests / min / IP)</label>
-              <input type="number" id="setRateLimit" min="1" max="10000">
-              <div class="hint">Applies to WebDAV requests</div>
-            </div>
-            <div class="field">
               <label>Default share expiry (hours)</label>
               <input type="number" id="setShareHours" min="1" max="999">
               <div class="hint">Pre-fills new share link expiry</div>
             </div>
-            <div class="field">
-              <label>WebDAV root path</label>
-              <input type="text" id="setWebdavRoot" placeholder="/">
-              <div class="hint">Scopes WebDAV to this folder; clients see it as their "/". Falls back to "/" if left blank or invalid.</div>
-            </div>
           </div>
 
           <div class="toggle-list">
-            <div class="toggle-row">
-              <div class="toggle-text">
-                <span class="toggle-title">Enable WebDAV access</span>
-                <span class="toggle-desc">Turn off to fully disable the WebDAV endpoint</span>
-              </div>
-              <label class="switch"><input type="checkbox" id="setWebdavEnabled"><span class="slider"></span></label>
-            </div>
             <div class="toggle-row">
               <div class="toggle-text">
                 <span class="toggle-title">Allow public share links</span>
@@ -431,7 +404,7 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
             <div class="toggle-row">
               <div class="toggle-text">
                 <span class="toggle-title">Maintenance mode</span>
-                <span class="toggle-desc">Temporarily blocks WebDAV + share links; the file manager API stays available to admins</span>
+                <span class="toggle-desc">Temporarily blocks share links and other file API routes; settings stay available to admins</span>
               </div>
               <label class="switch"><input type="checkbox" id="setMaintenance"><span class="slider"></span></label>
             </div>
@@ -661,10 +634,6 @@ const SYS = {
     $('#brandName').textContent = this.info.siteTitle || 'R2 Drive';
     document.title = this.info.siteTitle || 'R2 Drive';
     $('#adminVersion').textContent = 'v' + this.info.version;
-    const webdavBadge = $('#adminWebdavStatus');
-    webdavBadge.textContent = this.info.webdavEnabled ? 'Enabled' : 'Disabled';
-    webdavBadge.className = 'badge ' + (this.info.webdavEnabled ? 'badge-on' : 'badge-off');
-    $('#adminWebdavRoot').textContent = this.info.webdavRootPath || '/';
     const maintBadge = $('#adminMaintenanceStatus');
     maintBadge.textContent = this.info.maintenanceMode ? 'Active' : 'Off';
     maintBadge.className = 'badge ' + (this.info.maintenanceMode ? 'badge-failed' : 'badge-on');
@@ -1564,14 +1533,9 @@ const ADMIN = {
 
   fill(s) {
     $('#setSiteTitle').value = s.siteTitle || '';
-    $('#setMaxUpload').value = s.maxUploadSizeMB;
-    $('#setRateLimit').value = s.rateLimitPerMinute;
     $('#setShareHours').value = s.defaultShareHours;
-    $('#setWebdavRoot').value = s.webdavRootPath || '/';
-    $('#setWebdavEnabled').checked = !!s.webdavEnabled;
     $('#setAllowShares').checked = !!s.allowPublicShares;
     $('#setMaintenance').checked = !!s.maintenanceMode;
-    $('#uploadLimitNote').textContent = `Multiple files supported · WebDAV max ${s.maxUploadSizeMB}MB per file`;
   },
 
   async save() {
@@ -1579,11 +1543,7 @@ const ADMIN = {
     btn.disabled = true;
     const body = {
       siteTitle: $('#setSiteTitle').value.trim(),
-      maxUploadSizeMB: parseInt($('#setMaxUpload').value, 10),
-      rateLimitPerMinute: parseInt($('#setRateLimit').value, 10),
       defaultShareHours: parseInt($('#setShareHours').value, 10),
-      webdavRootPath: $('#setWebdavRoot').value.trim() || '/',
-      webdavEnabled: $('#setWebdavEnabled').checked,
       allowPublicShares: $('#setAllowShares').checked,
       maintenanceMode: $('#setMaintenance').checked,
     };

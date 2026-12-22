@@ -1,4 +1,3 @@
-import base64
 import json
 import os
 import subprocess
@@ -157,11 +156,6 @@ def _api_request(path, method="GET", body=None, headers=None, expect_status=200)
             return exc2, payload
 
 
-def _dav_headers():
-    auth = base64.b64encode(b"demo:demo").decode("ascii")
-    return {"Authorization": f"Basic {auth}", "Connection": "close"}
-
-
 def _api_headers():
     return {"x-api-key": DEV_VARS.get("APIKEYSECRET", "yourapi"), "Connection": "close"}
 
@@ -189,36 +183,6 @@ def _server_alive():
             return resp.status < 500
     except Exception:
         return False
-
-
-def _safe_dav(path, method="GET", body=None, headers=None, expect_status=200):
-    url = f"{BASE_URL}{path}"
-    for attempt in range(3):
-        req = urllib.request.Request(url, data=body, method=method)
-        req.add_header("Connection", "close")
-        for k, v in (_dav_headers() if headers is None else headers).items():
-            req.add_header(k, v)
-        try:
-            with urllib.request.urlopen(req, timeout=15) as response:
-                payload = response.read()
-                if expect_status and response.status != expect_status:
-                    raise AssertionError(
-                        f"Unexpected {response.status} for {url} (expected {expect_status})"
-                    )
-                return response, payload
-        except urllib.error.HTTPError as exc:
-            payload = exc.read()
-            if expect_status and exc.code != expect_status:
-                raise AssertionError(
-                    f"Unexpected {exc.code} for {url} (expected {expect_status})"
-                )
-            return exc, payload
-        except (TimeoutError, ConnectionError, OSError):
-            if attempt < 2:
-                _restart_server()
-                time.sleep(1)
-                continue
-            raise
 
 
 class TestFileOperations(unittest.TestCase):
@@ -497,138 +461,6 @@ class TestFileOperations(unittest.TestCase):
         keys = [f["key"] for f in json.loads(payload).get("files", [])]
         self.assertTrue(any(k.endswith(f"ut-align-{RUN_TS}.txt") for k in keys), f"Not found: {keys}")
         _api_delete([f"/ut-align-{RUN_TS}.txt"])
-
-    # =====================================================================
-    # _meta preservation: rename/move/copy must transfer _meta,
-    # delete must clean _meta
-    # =====================================================================
-    def test_rename_preserves_webdav_get(self):
-        """After Download API rename, WebDAV GET must return correct content."""
-        h = _api_headers()
-        content = b"rn-meta-test"
-        self._request(f"/api/upload?filename=/ut-rnm-{RUN_TS}.txt", method="PUT", body=content,
-                      headers={**h, "Content-Type": "text/plain"}, expect_status=200)
-        body = json.dumps({"oldName": f"/ut-rnm-{RUN_TS}.txt", "newName": f"/ut-rnm2-{RUN_TS}.txt"}).encode()
-        self._request("/api/files/rename", method="POST", body=body,
-                      headers={**h, "Content-Type": "application/json"}, expect_status=200)
-        resp, payload = self._request(f"/ut-rnm2-{RUN_TS}.txt", method="GET",
-                                      headers=_dav_headers(), expect_status=200)
-        self.assertEqual(payload, content)
-        _api_delete([f"/ut-rnm2-{RUN_TS}.txt"])
-
-    def test_move_preserves_webdav_get(self):
-        """After Download API move, WebDAV GET must return correct content."""
-        h = _api_headers()
-        content = b"mv-meta-test"
-        self._request(f"/api/upload?filename=/ut-mvm-{RUN_TS}.txt", method="PUT", body=content,
-                      headers={**h, "Content-Type": "text/plain"}, expect_status=200)
-        body = json.dumps({"source": f"/ut-mvm-{RUN_TS}.txt", "destination": f"/ut-mvm2-{RUN_TS}.txt"}).encode()
-        self._request("/api/files/move", method="POST", body=body,
-                      headers={**h, "Content-Type": "application/json"}, expect_status=200)
-        resp, payload = self._request(f"/ut-mvm2-{RUN_TS}.txt", method="GET",
-                                      headers=_dav_headers(), expect_status=200)
-        self.assertEqual(payload, content)
-        _api_delete([f"/ut-mvm2-{RUN_TS}.txt"])
-
-    def test_copy_preserves_webdav_get(self):
-        """After Download API copy, WebDAV GET on copy must return correct content."""
-        h = _api_headers()
-        content = b"cp-meta-test"
-        self._request(f"/api/upload?filename=/ut-cpm-{RUN_TS}.txt", method="PUT", body=content,
-                      headers={**h, "Content-Type": "text/plain"}, expect_status=200)
-        body = json.dumps({"source": f"/ut-cpm-{RUN_TS}.txt", "destination": f"/ut-cpm2-{RUN_TS}.txt"}).encode()
-        self._request("/api/files/copy", method="POST", body=body,
-                      headers={**h, "Content-Type": "application/json"}, expect_status=200)
-        resp, payload = self._request(f"/ut-cpm2-{RUN_TS}.txt", method="GET",
-                                      headers=_dav_headers(), expect_status=200)
-        self.assertEqual(payload, content)
-        resp2, payload2 = self._request(f"/ut-cpm-{RUN_TS}.txt", method="GET",
-                                        headers=_dav_headers(), expect_status=200)
-        self.assertEqual(payload2, content)
-        _api_delete([f"/ut-cpm-{RUN_TS}.txt", f"/ut-cpm2-{RUN_TS}.txt"])
-
-    def test_delete_cleans_meta(self):
-        """After delete, orphaned _meta must not remain."""
-        h = _api_headers()
-        self._request(f"/api/upload?filename=/ut-dlm-{RUN_TS}.txt", method="PUT", body=b"dlm",
-                      headers={**h, "Content-Type": "text/plain"}, expect_status=200)
-        _api_delete([f"/ut-dlm-{RUN_TS}.txt"])
-        self._request(f"/api/upload?filename=/ut-dlm-{RUN_TS}.txt", method="PUT", body=b"new",
-                      headers={**h, "Content-Type": "text/plain"}, expect_status=200)
-        resp, payload = self._request(f"/ut-dlm-{RUN_TS}.txt", method="GET",
-                                      headers=_dav_headers(), expect_status=200)
-        self.assertEqual(payload, b"new")
-        _api_delete([f"/ut-dlm-{RUN_TS}.txt"])
-
-
-class TestWebDAV(unittest.TestCase):
-    """Minimal WebDAV tests using a fresh server (well within 7-request safe zone)."""
-
-    @classmethod
-    def setUpClass(cls):
-        _start_server()
-
-    @classmethod
-    def tearDownClass(cls):
-        _kill_server()
-
-    def setUp(self):
-        time.sleep(0.5)
-        if not _server_alive():
-            _restart_server()
-
-    def _dav(self, path, method="GET", body=None, headers=None, expect_status=200):
-        return _safe_dav(path, method=method, body=body, headers=headers, expect_status=expect_status)
-
-    def test_lifecycle(self):
-        """MKCOL, PUT, PROPFIND, GET, DELETE."""
-        h = _dav_headers()
-        self._dav(f"/ut-dav-{RUN_TS}", method="MKCOL", headers=h, expect_status=201)
-        self._dav(f"/ut-dav-{RUN_TS}/hello.txt", method="PUT", body=b"hello dav",
-                  headers={**h, "Content-Type": "text/plain"}, expect_status=201)
-        resp, payload = self._dav(f"/ut-dav-{RUN_TS}", method="PROPFIND",
-                                  headers={**h, "Depth": "1"}, expect_status=207)
-        self.assertIn(b"hello.txt", payload)
-        resp, payload = self._dav(f"/ut-dav-{RUN_TS}/hello.txt", method="GET", headers=h, expect_status=200)
-        self.assertEqual(payload, b"hello dav")
-        self._dav(f"/ut-dav-{RUN_TS}/hello.txt", method="DELETE", headers=h, expect_status=204)
-        self._dav(f"/ut-dav-{RUN_TS}", method="DELETE", headers=h, expect_status=204)
-
-    def test_move_rename(self):
-        """PUT, MOVE, GET, DELETE."""
-        h = _dav_headers()
-        self._dav(f"/ut-dmv-{RUN_TS}.txt", method="PUT", body=b"rename me",
-                  headers={**h, "Content-Type": "text/plain"}, expect_status=201)
-        self._dav(f"/ut-dmv-{RUN_TS}.txt", method="MOVE",
-                  headers={**h, "Destination": f"{BASE_URL}/ut-dmv2-{RUN_TS}.txt"}, expect_status=204)
-        resp, payload = self._dav(f"/ut-dmv2-{RUN_TS}.txt", method="GET", headers=h, expect_status=200)
-        self.assertEqual(payload, b"rename me")
-        self._dav(f"/ut-dmv2-{RUN_TS}.txt", method="DELETE", headers=h, expect_status=204)
-
-    def test_move_folder(self):
-        """MKCOL, PUT x2, MOVE folder, GET x2 (verify contents moved), DELETE cleanup."""
-        h = _dav_headers()
-        self._dav(f"/ut-dfolder-{RUN_TS}", method="MKCOL", headers=h, expect_status=201)
-        self._dav(f"/ut-dfolder-{RUN_TS}/a.txt", method="PUT", body=b"aaa",
-                  headers={**h, "Content-Type": "text/plain"}, expect_status=201)
-        self._dav(f"/ut-dfolder-{RUN_TS}/b.txt", method="PUT", body=b"bbb",
-                  headers={**h, "Content-Type": "text/plain"}, expect_status=201)
-        self._dav(f"/ut-dfolder-{RUN_TS}", method="MOVE",
-                  headers={**h, "Destination": f"{BASE_URL}/ut-dfolder-moved-{RUN_TS}"}, expect_status=204)
-        resp, payload = self._dav(f"/ut-dfolder-moved-{RUN_TS}/a.txt", method="GET", headers=h, expect_status=200)
-        self.assertEqual(payload, b"aaa")
-        resp, payload = self._dav(f"/ut-dfolder-moved-{RUN_TS}/b.txt", method="GET", headers=h, expect_status=200)
-        self.assertEqual(payload, b"bbb")
-        self._dav(f"/ut-dfolder-moved-{RUN_TS}/a.txt", method="DELETE", headers=h, expect_status=204)
-        self._dav(f"/ut-dfolder-moved-{RUN_TS}/b.txt", method="DELETE", headers=h, expect_status=204)
-        self._dav(f"/ut-dfolder-moved-{RUN_TS}", method="DELETE", headers=h, expect_status=204)
-
-    def test_unauthenticated(self):
-        self._dav("/", method="PROPFIND", headers={"Depth": "0"}, expect_status=401)
-
-    def test_delete_root_forbidden(self):
-        h = _dav_headers()
-        self._dav("/", method="DELETE", headers=h, expect_status=403)
 
 
 if __name__ == "__main__":
