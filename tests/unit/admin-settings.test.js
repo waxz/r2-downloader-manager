@@ -1,10 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "../../src/_worker.js";
-import { fetch_webdav, DEFAULT_SETTINGS } from "../../src/webdav.js";
+import { DEFAULT_SETTINGS } from "../../src/storage.js";
 import {
   createMockEnv,
-  basicAuthHeader,
   authedRequest,
 } from "./mockStorage.js";
 
@@ -44,46 +43,38 @@ test("POST /api/admin/settings persists a patch and GET reflects it afterwards",
   const env = createMockEnv();
   const post = await api(env, "/api/admin/settings", {
     method: "POST",
-    body: JSON.stringify({
-      siteTitle: "Acme Drive",
-      maxUploadSizeMB: 250,
-      rateLimitPerMinute: 120,
-    }),
+    body: JSON.stringify({ siteTitle: "Acme Drive", defaultShareHours: 48 }),
   });
   assert.equal(post.status, 200);
   const posted = await post.json();
   assert.equal(posted.siteTitle, "Acme Drive");
-  assert.equal(posted.maxUploadSizeMB, 250);
-  assert.equal(posted.rateLimitPerMinute, 120);
+  assert.equal(posted.defaultShareHours, 48);
 
   const get = await api(env, "/api/admin/settings");
   const data = await get.json();
   assert.equal(data.siteTitle, "Acme Drive");
-  assert.equal(data.maxUploadSizeMB, 250);
+  assert.equal(data.defaultShareHours, 48);
 });
 
 test("POST /api/admin/settings ignores unknown fields and clamps out-of-range numbers", async () => {
   const env = createMockEnv();
   const res = await api(env, "/api/admin/settings", {
     method: "POST",
-    body: JSON.stringify({
-      maxUploadSizeMB: 999999,
-      rateLimitPerMinute: -5,
-      evilField: "<script>",
-    }),
+    body: JSON.stringify({ defaultShareHours: 999999, evilField: "<script>" }),
   });
   const data = await res.json();
-  assert.equal(
-    data.maxUploadSizeMB,
-    5000,
-    "must be clamped to the documented max",
-  );
-  assert.equal(
-    data.rateLimitPerMinute,
-    1,
-    "must be clamped to the documented min",
-  );
+  assert.equal(data.defaultShareHours, 999, "must be clamped to the max");
   assert.equal(data.evilField, undefined);
+});
+
+test("settings saved by an older version drop their removed fields", async () => {
+  const env = createMockEnv();
+  await env.WEBDAV_STORAGE.put(
+    ".settings/system.json",
+    JSON.stringify({ siteTitle: "Old", webdavEnabled: true }),
+  );
+  const data = await (await api(env, "/api/admin/settings")).json();
+  assert.deepEqual(data, { ...DEFAULT_SETTINGS, siteTitle: "Old" });
 });
 
 test("POST /api/admin/settings/reset restores defaults", async () => {
@@ -130,38 +121,6 @@ test("maintenance mode blocks other management API routes but not the settings r
   assert.equal(filesResAfter.status, 200);
 });
 
-test("maintenance mode blocks WebDAV access with 503", async () => {
-  const env = createMockEnv();
-  await api(env, "/api/admin/settings", {
-    method: "POST",
-    body: JSON.stringify({ maintenanceMode: true }),
-  });
-
-  const res = await fetch_webdav(
-    new Request("https://example.com/hello.txt", {
-      headers: { Authorization: basicAuthHeader("demo", "demo") },
-    }),
-    env,
-  );
-  assert.equal(res.status, 503);
-});
-
-test("webdavEnabled=false blocks WebDAV access even outside maintenance mode", async () => {
-  const env = createMockEnv();
-  await api(env, "/api/admin/settings", {
-    method: "POST",
-    body: JSON.stringify({ webdavEnabled: false }),
-  });
-
-  const res = await fetch_webdav(
-    new Request("https://example.com/hello.txt", {
-      headers: { Authorization: basicAuthHeader("demo", "demo") },
-    }),
-    env,
-  );
-  assert.equal(res.status, 503);
-});
-
 test("public share links are blocked when allowPublicShares is false", async () => {
   const env = createMockEnv();
   await api(env, "/api/upload?filename=/shared.txt", {
@@ -184,28 +143,6 @@ test("public share links are blocked when allowPublicShares is false", async () 
     env,
   );
   assert.equal(res.status, 403);
-});
-
-test("WebDAV PUT enforces the configured maxUploadSizeMB", async () => {
-  const env = createMockEnv();
-  await api(env, "/api/admin/settings", {
-    method: "POST",
-    body: JSON.stringify({ maxUploadSizeMB: 1 }),
-  });
-
-  const res = await fetch_webdav(
-    new Request("https://example.com/big.bin", {
-      method: "PUT",
-      headers: {
-        Authorization: basicAuthHeader("demo", "demo"),
-        "Content-Type": "application/octet-stream",
-        "Content-Length": String(2 * 1024 * 1024),
-      },
-      body: new Uint8Array(2 * 1024 * 1024),
-    }),
-    env,
-  );
-  assert.equal(res.status, 413);
 });
 
 test("the saved system-settings key never leaks into the /api/files listing", async () => {

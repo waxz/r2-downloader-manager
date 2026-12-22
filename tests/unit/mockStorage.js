@@ -271,16 +271,13 @@ export function createMockDOState() {
 export function createMockEnv(overrides = {}) {
   return {
     WEBDAV_STORAGE: new MockR2Bucket(),
-    WEBDAV_USERNAME: "demo",
-    WEBDAV_PASSWORD: "demo",
     // /api/* now fails closed without a configured key (see _worker.js),
-    // so every test env needs one by default, same as the WebDAV creds
-    // above. Tests that specifically want the "unconfigured" case pass
+    // so every test env needs one by default. Tests that specifically want the "unconfigured" case pass
     // { APIKEYSECRET: undefined } to override this.
     APIKEYSECRET: "test-api-key",
     // Stand-in for the Workers static-assets binding that serves the admin
     // frontend at "/". Real content doesn't matter for tests that only
-    // check *whether* a request was routed here vs. to WebDAV.
+    // check *whether* a request was routed here.
     ASSETS: {
       fetch: async () =>
         new Response("<html>mock frontend</html>", {
@@ -290,10 +287,6 @@ export function createMockEnv(overrides = {}) {
     },
     ...overrides,
   };
-}
-
-export function basicAuthHeader(user, pass) {
-  return "Basic " + Buffer.from(`${user}:${pass}`).toString("base64");
 }
 
 // Builds a Request pre-authenticated for the given mock env's configured

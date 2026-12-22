@@ -162,6 +162,7 @@ test("DownloadManager doChunk + doFinish assembles multipart parts in order", as
     sourceUrl: "https://src.example/parts",
     totalSize: content.byteLength,
     totalParts: 2,
+    partSize: splitAt,
   });
   await state.storage.put("status", {
     mode: "parallel",
@@ -335,4 +336,153 @@ test("/api/jobs/init rejects a missing sourceUrl/filename with 400", async () =>
     env,
   );
   assert.equal(res.status, 400);
+});
+
+// Starts a job against a mocked source and waits for any background stream.
+async function runInit(sourceFetch, fn) {
+  const env = createMockEnv();
+  const state = createMockDOState();
+  const dm = new DownloadManager(state, env);
+  const call = async (path, body) => {
+    const res = await dm.fetch(
+      new Request(`https://do/${path}`, {
+        method: "POST",
+        body: JSON.stringify(body || {}),
+      }),
+    );
+    return { code: res.status, ...(await res.json()) };
+  };
+  await withMockFetch(sourceFetch, () =>
+    fn({
+      env,
+      state,
+      dm,
+      call,
+      init: () =>
+        call("init", {
+          sourceUrl: "https://src.example/f",
+          filename: "/f.bin",
+          jobId: "j",
+        }),
+      settle: () => Promise.all(state.waitUntilPromises),
+    }),
+  );
+}
+
+const BIG = 25 * 1024 * 1024;
+// A ranged source; `reply` answers the chunk requests.
+const rangedSource =
+  (reply) =>
+  async (url, init = {}) => {
+    if (init.method === "HEAD")
+      return new Response(null, {
+        headers: { "content-length": String(BIG), "accept-ranges": "bytes" },
+      });
+    const m = /bytes=(\d+)-(\d+)/.exec(new Headers(init.headers).get("Range"));
+    return reply(Number(m[1]), Number(m[2]));
+  };
+const goodRange = (start, end) =>
+  new Response(new Uint8Array(end - start + 1), {
+    status: 206,
+    headers: { "content-range": `bytes ${start}-${end}/${BIG}` },
+  });
+
+test("an error response from the source fails the job and stores nothing", async () => {
+  await runInit(
+    async () => new Response("Not Found", { status: 404 }),
+    async ({ env, call, init, settle }) => {
+      await init();
+      await settle();
+      const status = await call("status");
+      assert.equal(status.status, "failed");
+      assert.match(status.error, /404/);
+      assert.equal(await env.WEBDAV_STORAGE.head("/f.bin"), null);
+    },
+  );
+});
+
+test("a source of unknown length is streamed in parts, byte for byte", async () => {
+  const content = new Uint8Array(BIG).map((_, i) => i % 251);
+  await runInit(
+    async (url, init = {}) =>
+      init.method === "HEAD" || init.headers?.Range
+        ? new Response(null, { status: 405 })
+        : new Response(
+            new ReadableStream({
+              start(c) {
+                for (let i = 0; i < BIG; i += 3_000_000)
+                  c.enqueue(content.subarray(i, i + 3_000_000));
+                c.close();
+              },
+            }),
+          ),
+    async ({ env, call, init, settle }) => {
+      await init();
+      await settle();
+      assert.equal((await call("status")).status, "completed");
+      const stored = await env.WEBDAV_STORAGE.get("/f.bin");
+      assert.ok(Buffer.from(await stored.arrayBuffer()).equals(content));
+    },
+  );
+});
+
+test("cancelling a single-stream download stores nothing and stays aborted", async () => {
+  let release;
+  await runInit(
+    async (url, init = {}) =>
+      init.method === "HEAD" || init.headers?.Range
+        ? new Response(null)
+        : new Promise((r) => (release = () => r(new Response("data")))),
+    async ({ env, call, init, settle }) => {
+      await init();
+      await call("abort");
+      release();
+      await settle();
+      assert.equal((await call("status")).status, "aborted");
+      assert.equal(await env.WEBDAV_STORAGE.head("/f.bin"), null);
+    },
+  );
+});
+
+test("a chunk answered with the whole file, or the wrong bytes, is refused", async () => {
+  for (const reply of [
+    () => new Response(new Uint8Array(BIG)),
+    () => goodRange(0, 9),
+  ]) {
+    await runInit(rangedSource(reply), async ({ call, init }) => {
+      await init();
+      assert.equal((await call("chunk", { partNumber: 1 })).status, "failed");
+      assert.equal((await call("status")).completedParts, 0);
+    });
+  }
+});
+
+test("finish needs every part, and a repeated chunk or finish is harmless", async () => {
+  await runInit(rangedSource(goodRange), async ({ env, call, init }) => {
+    await init();
+    await call("chunk", { partNumber: 1 });
+    await call("chunk", { partNumber: 1 });
+    const status = await call("status");
+    assert.equal(status.completedParts, 1);
+    assert.deepEqual(status.doneParts, [1]);
+
+    assert.equal((await call("finish")).code, 409);
+    assert.equal(await env.WEBDAV_STORAGE.head("/f.bin"), null);
+
+    await call("chunk", { partNumber: 2 });
+    assert.equal((await call("finish")).status, "completed");
+    assert.equal((await call("finish")).status, "completed");
+    assert.equal((await env.WEBDAV_STORAGE.head("/f.bin")).size, BIG);
+    assert.equal((await call("abort")).status, "completed");
+  });
+});
+
+test("a single-stream job lost to a restart is reported as failed", async () => {
+  const env = createMockEnv();
+  const state = createMockDOState();
+  await state.storage.put("status", { mode: "single", status: "downloading" });
+  const res = await new DownloadManager(state, env).fetch(
+    new Request("https://do/status"),
+  );
+  assert.equal((await res.json()).status, "failed");
 });

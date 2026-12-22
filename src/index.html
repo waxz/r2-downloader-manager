@@ -41,6 +41,7 @@ a{color:inherit}
 .sidebar-footer{border-top:1px solid var(--sb-border);padding:12px 14px 16px;display:flex;flex-direction:column;gap:10px}
 .auth-row{display:flex;align-items:center;gap:8px}
 .auth-dot{width:9px;height:9px;border-radius:50%;background:#4b5563;flex:0 0 auto}
+.auth-dot.bad{background:var(--c-danger)}
 .auth-dot.ok{background:var(--c-success);box-shadow:0 0 0 3px rgba(22,163,74,.25)}
 .auth-row input{background:#1f2937;border:1px solid #2d3748;color:#e5e7eb;font-size:12px;padding:6px 10px}
 .auth-row input::placeholder{color:#6b7280}
@@ -219,11 +220,33 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
 .preview-generic .fsize{color:var(--c-muted);margin-top:2px}
 .preview-generic .fnote{color:#94a3b8;font-size:12px;margin-top:8px}
 .preview-loading,.preview-error{padding:40px;text-align:center;color:var(--c-muted)}
+.row>.btn{flex:0 0 auto}
+.check{font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap}
+.auth-banner{display:none;background:#fee2e2;color:#991b1b;border:1px solid #fecaca;border-radius:var(--radius);
+  padding:10px 16px;margin-bottom:16px;font-size:13px;font-weight:600}
+.auth-banner.show{display:block}
+.jobs-head{display:flex;justify-content:flex-end;margin-bottom:8px}
+.job-error{font-size:12px;color:var(--c-danger);margin-top:6px;word-break:break-word}
+.job-source{font-size:11px;color:var(--c-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.job-actions{margin-top:8px;display:flex;gap:6px;flex-wrap:wrap}
+:focus-visible{outline:2px solid var(--c-primary);outline-offset:2px}
 /* ============ Responsive ============ */
 @media(max-width:600px){
   .row{flex-direction:column}
-  .toolbar{flex-direction:column;align-items:stretch}
-  .toolbar .search{max-width:none}
+  .toolbar .search{max-width:none;flex:1 1 100%}
+  /* File list: one block per file, so every action stays on screen */
+  .file-table,.file-table tbody{display:block}
+  .file-table thead{display:none}
+  .file-table tr{display:grid;grid-template-columns:28px auto 1fr;column-gap:8px;padding:8px 0;
+    border-bottom:1px solid var(--c-border)}
+  .file-table td{border:none;padding:2px 0}
+  .file-table td:nth-child(1){grid-row:1 / span 3}
+  .file-table .fname{grid-column:2 / 4;max-width:none;white-space:normal;word-break:break-all}
+  .file-table td:nth-child(3),.file-table td:nth-child(4){font-size:12px;color:var(--c-muted)}
+  .file-table .folder-row td:nth-child(3),.file-table .folder-row td:nth-child(4){display:none}
+  .file-table .actions{grid-column:2 / 4;white-space:normal;display:flex;flex-wrap:wrap}
+  .act{min-width:38px;min-height:36px}
+  .toast-area{left:16px}
   .stat-grid{grid-template-columns:1fr}
 }
 </style>
@@ -240,17 +263,17 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
       </div>
     </div>
     <nav class="nav" id="tabsBar">
-      <div class="nav-item active" data-tab="downloads" data-title="Downloads"><span class="nav-icon">⬇️</span>Downloads<span class="nav-badge" id="jobsBadge" hidden>0</span></div>
-      <div class="nav-item" data-tab="upload" data-title="Upload"><span class="nav-icon">⬆️</span>Upload</div>
-      <div class="nav-item" data-tab="files" data-title="Files"><span class="nav-icon">📁</span>Files</div>
-      <div class="nav-item" data-tab="shares" data-title="Shares"><span class="nav-icon">🔗</span>Shares</div>
+      <div class="nav-item active" role="button" tabindex="0" data-tab="downloads" data-title="Downloads"><span class="nav-icon">⬇️</span>Downloads<span class="nav-badge" id="jobsBadge" hidden>0</span></div>
+      <div class="nav-item" role="button" tabindex="0" data-tab="upload" data-title="Upload"><span class="nav-icon">⬆️</span>Upload</div>
+      <div class="nav-item" role="button" tabindex="0" data-tab="files" data-title="Files"><span class="nav-icon">📁</span>Files</div>
+      <div class="nav-item" role="button" tabindex="0" data-tab="shares" data-title="Shares"><span class="nav-icon">🔗</span>Shares</div>
       <div class="nav-divider"></div>
-      <div class="nav-item" data-tab="admin" data-title="Admin"><span class="nav-icon">⚙️</span>Admin</div>
+      <div class="nav-item" role="button" tabindex="0" data-tab="admin" data-title="Admin"><span class="nav-icon">⚙️</span>Admin</div>
     </nav>
     <div class="sidebar-footer">
       <div class="auth-row">
         <div class="auth-dot" id="authDot"></div>
-        <input type="password" id="apiKey" placeholder="API Key" autocomplete="off">
+        <input type="password" id="apiKey" placeholder="API Key (Enter to apply)" aria-label="API key" autocomplete="off">
       </div>
       <div class="version-row" id="versionRow" onclick="SYS.checkUpdate(true)" title="Click to check for updates">
         <span id="versionBadge">v…</span>
@@ -266,29 +289,29 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
     </header>
 
     <div class="content">
-      <div class="maintenance-banner" id="maintenanceBanner">🛠️ Maintenance mode is active — public access and WebDAV are temporarily blocked.</div>
+      <div class="auth-banner" id="authBanner" role="alert"></div>
+      <div class="maintenance-banner" id="maintenanceBanner">🛠️ Maintenance mode is active — public share links are temporarily blocked.</div>
 
       <!-- Downloads Panel -->
       <div class="panel active" id="p-downloads">
         <div class="card">
           <h3>New Remote Download</h3>
-          <div class="row">
-            <input type="text" id="dlUrl" placeholder="Source URL (https://...)">
-          </div>
-          <div class="row">
-            <input type="text" id="dlPrefix" list="folderOptions" placeholder="Destination folder — pick or type (optional)">
-            <button class="btn btn-ghost btn-sm" onclick="DL.setFromFM()" title="Use current folder">📁</button>
-          </div>
-          <div class="row">
-            <input type="text" id="dlName" placeholder="Save as filename (e.g. video.mp4)">
-            <div style="flex:0 0 auto;display:flex;align-items:end">
-              <label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap">
-                <input type="checkbox" id="dlForce"> Overwrite
-              </label>
+          <form id="dlForm" novalidate>
+            <div class="row">
+              <input type="text" id="dlUrl" inputmode="url" placeholder="Source URL (https://...)" aria-label="Source URL">
             </div>
-          </div>
-          <button class="btn btn-primary" style="width:100%" onclick="DL.start()" id="dlStartBtn">Start Download</button>
+            <div class="row">
+              <input type="text" id="dlName" placeholder="Save as (taken from the URL if empty)" aria-label="Save as filename">
+              <label class="check"><input type="checkbox" id="dlForce"> Overwrite</label>
+            </div>
+            <div class="row">
+              <input type="text" id="dlPrefix" list="folderOptions" placeholder="Destination folder — pick or type (optional)" aria-label="Destination folder">
+              <button type="button" class="btn btn-ghost btn-sm" onclick="DL.setFromFM()">📁 Current folder</button>
+            </div>
+            <button class="btn btn-primary" style="width:100%" id="dlStartBtn">Start Download</button>
+          </form>
         </div>
+        <div class="jobs-head"><button class="btn btn-ghost btn-sm" id="clearFinished" onclick="DL.clearFinished()" hidden>Clear finished</button></div>
         <div id="jobsList">
           <div class="empty-state" id="jobsEmpty">No active downloads</div>
         </div>
@@ -299,11 +322,11 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
         <div class="card">
           <h3>Upload Files</h3>
           <div class="row">
-            <input type="text" id="uploadPrefix" list="folderOptions" placeholder="Destination folder — pick or type (optional)">
-            <button class="btn btn-ghost btn-sm" onclick="UL.setFromFM()" title="Use current folder">📁</button>
+            <input type="text" id="uploadPrefix" aria-label="Destination folder" list="folderOptions" placeholder="Destination folder — pick or type (optional)">
+            <button class="btn btn-ghost btn-sm" onclick="UL.setFromFM()" title="Use current folder">📁 Current folder</button>
           </div>
           <div class="row">
-            <input type="text" id="uploadFilename" placeholder="Filename (optional - uses original if empty)">
+            <input type="text" id="uploadFilename" aria-label="Upload filename" placeholder="Filename (optional - uses original if empty)">
             <div style="flex:0 0 auto;display:flex;align-items:end">
               <label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer;white-space:nowrap">
                 <input type="checkbox" id="uploadMkdir" checked> Create folder
@@ -323,8 +346,8 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
       <!-- Files Panel -->
       <div class="panel" id="p-files">
         <div class="toolbar">
-          <input type="text" class="search" id="fileSearch" placeholder="🔍  Search files...">
-          <select id="fileSort" style="width:auto;flex:0 0 auto">
+          <input type="text" class="search" id="fileSearch" aria-label="Search files" placeholder="🔍  Search files...">
+          <select id="fileSort" aria-label="Sort files" style="width:auto;flex:0 0 auto">
             <option value="name-asc">Name ↑</option>
             <option value="name-desc">Name ↓</option>
             <option value="size-desc">Size ↓</option>
@@ -372,14 +395,9 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
             <button class="btn btn-ghost btn-sm" onclick="SYS.checkUpdate(true)">Check for updates</button>
           </div>
           <div class="stat-card">
-            <div class="stat-label">WebDAV Access</div>
-            <div class="stat-value"><span class="badge" id="adminWebdavStatus">—</span></div>
-            <div class="stat-sub">Basic-Auth protected access (e.g. for Windows/macOS/rclone clients), rooted at <code id="adminWebdavRoot">/</code></div>
-          </div>
-          <div class="stat-card">
             <div class="stat-label">Maintenance Mode</div>
             <div class="stat-value"><span class="badge" id="adminMaintenanceStatus">—</span></div>
-            <div class="stat-sub">Blocks public share links + WebDAV; this Admin panel stays reachable</div>
+            <div class="stat-sub">Blocks public share links; this Admin panel stays reachable</div>
           </div>
         </div>
 
@@ -392,35 +410,13 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
               <div class="hint">Shown in the sidebar brand area</div>
             </div>
             <div class="field">
-              <label>Max upload size (MB)</label>
-              <input type="number" id="setMaxUpload" min="1" max="5000">
-              <div class="hint">Applies to WebDAV PUT uploads</div>
-            </div>
-            <div class="field">
-              <label>Rate limit (requests / min / IP)</label>
-              <input type="number" id="setRateLimit" min="1" max="10000">
-              <div class="hint">Applies to WebDAV requests</div>
-            </div>
-            <div class="field">
               <label>Default share expiry (hours)</label>
               <input type="number" id="setShareHours" min="1" max="999">
               <div class="hint">Pre-fills new share link expiry</div>
             </div>
-            <div class="field">
-              <label>WebDAV root path</label>
-              <input type="text" id="setWebdavRoot" placeholder="/">
-              <div class="hint">Scopes WebDAV to this folder; clients see it as their "/". Falls back to "/" if left blank or invalid.</div>
-            </div>
           </div>
 
           <div class="toggle-list">
-            <div class="toggle-row">
-              <div class="toggle-text">
-                <span class="toggle-title">Enable WebDAV access</span>
-                <span class="toggle-desc">Turn off to fully disable the WebDAV endpoint</span>
-              </div>
-              <label class="switch"><input type="checkbox" id="setWebdavEnabled"><span class="slider"></span></label>
-            </div>
             <div class="toggle-row">
               <div class="toggle-text">
                 <span class="toggle-title">Allow public share links</span>
@@ -431,7 +427,7 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
             <div class="toggle-row">
               <div class="toggle-text">
                 <span class="toggle-title">Maintenance mode</span>
-                <span class="toggle-desc">Temporarily blocks WebDAV + share links; the file manager API stays available to admins</span>
+                <span class="toggle-desc">Temporarily blocks share links and other file API routes; settings stay available to admins</span>
               </div>
               <label class="switch"><input type="checkbox" id="setMaintenance"><span class="slider"></span></label>
             </div>
@@ -448,7 +444,7 @@ dialog .btns{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
 </div>
 
 <!-- Toast container -->
-<div class="toast-area" id="toasts"></div>
+<div class="toast-area" id="toasts" role="status" aria-live="polite"></div>
 
 <!-- Shared destination-folder suggestions, populated from the bucket's real
      folder tree (see FolderPicker) and shared by every folder-picking input
@@ -564,6 +560,26 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
+// Buttons in generated lists carry data-act and data-* values instead of
+// inline handlers, so a filename is never parsed as script.
+function onAction(selector, handler) {
+  $(selector).addEventListener('click', e => {
+    const el = e.target.closest('[data-act]');
+    if (el) handler(el.dataset.act, el);
+  });
+}
+
+function isRefused(e) {
+  return e.message === 'Unauthorized' || e.message.startsWith('Access Denied');
+}
+
+function nameFromUrl(url) {
+  try {
+    const last = new URL(url).pathname.split('/').filter(Boolean).pop() || '';
+    return decodeURIComponent(last).replace(/[\/\\]/g, '_');
+  } catch { return ''; }
+}
+
 const IMG_EXTS = ['jpg','jpeg','png','gif','webp','svg','bmp','avif'];
 const VIDEO_EXTS = ['mp4','webm','mov','mkv','m4v'];
 const AUDIO_EXTS = ['mp3','wav','ogg','flac','aac','m4a'];
@@ -594,12 +610,25 @@ const API = {
       if (!h['Content-Type']) h['Content-Type'] = 'application/json';
     }
     const res = await fetch(path, { ...opts, headers: h });
+    showAuth(res.status !== 401 && res.status !== 403);
     const text = await res.text();
     let json; try { json = JSON.parse(text); } catch { throw new Error(res.ok ? 'Bad response' : text.slice(0,200)); }
-    if (json.error) throw new Error(json.error);
+    // A job reply with a status is an answer, even when it reports an error.
+    if (!res.ok || (json.error && !json.status)) throw new Error(json.error || 'HTTP ' + res.status);
     return json;
   }
 };
+
+// Says why nothing loads when the key is missing or refused.
+function showAuth(ok) {
+  const banner = $('#authBanner');
+  banner.textContent = !$('#apiKey').value
+    ? 'Enter your API key in the sidebar to get started.'
+    : 'The API key was refused. Check it in the sidebar. After several wrong tries, wait a minute.';
+  banner.classList.toggle('show', !ok);
+  $('#authDot').classList.toggle('ok', ok && !!$('#apiKey').value);
+  $('#authDot').classList.toggle('bad', !ok);
+}
 
 // ===========================================================================
 // Sidebar / Tabs
@@ -621,19 +650,25 @@ $('#tabsBar').addEventListener('click', e => {
   if (item.dataset.tab === 'admin') ADMIN.load();
   if (item.dataset.tab === 'downloads' || item.dataset.tab === 'upload') FolderPicker.populate();
 });
+$('#tabsBar').addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('nav-item')) { e.preventDefault(); e.target.click(); }
+});
 
 // ===========================================================================
 // Auth key persistence
 // ===========================================================================
 $('#apiKey').value = localStorage.getItem('r2_key') || '';
-$('#apiKey').addEventListener('input', () => {
+// Applied on Enter or leaving the field, not per keystroke: each partial key
+// sent to the server counts as a failed login, and ten of them get you banned.
+$('#apiKey').addEventListener('change', () => {
   localStorage.setItem('r2_key', $('#apiKey').value);
-  updateAuthDot();
+  showAuth(!!$('#apiKey').value);
+  if (!$('#apiKey').value) return;
   FolderPicker.invalidate();
-  FolderPicker.populate();
+  $('.nav-item.active').click();
+  DL.resume();
 });
-function updateAuthDot() { $('#authDot').classList.toggle('ok', !!$('#apiKey').value); }
-updateAuthDot();
+showAuth(!!$('#apiKey').value);
 
 // ===========================================================================
 // SYSTEM INFO / VERSION CHECK (SYS)
@@ -661,10 +696,6 @@ const SYS = {
     $('#brandName').textContent = this.info.siteTitle || 'R2 Drive';
     document.title = this.info.siteTitle || 'R2 Drive';
     $('#adminVersion').textContent = 'v' + this.info.version;
-    const webdavBadge = $('#adminWebdavStatus');
-    webdavBadge.textContent = this.info.webdavEnabled ? 'Enabled' : 'Disabled';
-    webdavBadge.className = 'badge ' + (this.info.webdavEnabled ? 'badge-on' : 'badge-off');
-    $('#adminWebdavRoot').textContent = this.info.webdavRootPath || '/';
     const maintBadge = $('#adminMaintenanceStatus');
     maintBadge.textContent = this.info.maintenanceMode ? 'Active' : 'Off';
     maintBadge.className = 'badge ' + (this.info.maintenanceMode ? 'badge-failed' : 'badge-on');
@@ -744,36 +775,48 @@ SYS.loadInfo().then(() => SYS.checkUpdate(false));
 const DL = {
   jobs: JSON.parse(localStorage.getItem('r2_jobs') || '[]'),
 
+  active: new Set(), // ids of jobs this page is already driving
+
   saveJobs() { localStorage.setItem('r2_jobs', JSON.stringify(this.jobs.map(j => ({...j, _workers:undefined})))); },
 
   render() {
     const c = $('#jobsList');
-    const active = this.jobs.filter(j => j.status !== 'removed');
-    const running = active.filter(j => j.status === 'downloading').length;
+    const running = this.jobs.filter(j => j.status === 'downloading').length;
     const badge = $('#jobsBadge');
-    if (running) { badge.hidden = false; badge.textContent = running; } else { badge.hidden = true; }
-    if (!active.length) { c.innerHTML = '<div class="empty-state"><div class="big">⬇️</div>No downloads yet</div>'; return; }
-    c.innerHTML = active.map((j,i) => {
-      const pct = j.totalParts ? Math.round((j.completedParts||0)/j.totalParts*100) : (j.status==='completed'?100:j.status==='failed'?100:0);
-      const barClass = j.status==='completed'?'done':j.status==='failed'||j.status==='aborted'?'fail':'';
-      const badge = j.status==='downloading'?'badge-running':j.status==='completed'?'badge-completed':j.status==='failed'||j.status==='aborted'?'badge-failed':'badge-queued';
-      return `<div class="job-item" data-idx="${i}">
+    badge.hidden = !running;
+    badge.textContent = running;
+    $('#clearFinished').hidden = this.jobs.length === running;
+    if (!this.jobs.length) { c.innerHTML = '<div class="empty-state"><div class="big">⬇️</div>No downloads yet</div>'; return; }
+    const labels = { downloading:['Downloading','badge-running'], completed:['Completed','badge-completed'],
+      failed:['Failed','badge-failed'], aborted:['Cancelled','badge-queued'] };
+    c.innerHTML = this.jobs.map(j => {
+      const [label, badgeClass] = labels[j.status] || [escapeHtml(j.status), 'badge-queued'];
+      const done = j.status === 'completed';
+      const pct = done ? 100 : j.totalParts ? Math.round((j.completedParts||0)/j.totalParts*100) : 0;
+      const barClass = done ? 'done' : j.status === 'downloading' ? '' : 'fail';
+      const btn = (act, text, cls='btn-ghost') => `<button class="btn ${cls} btn-sm" data-act="${act}" data-id="${escapeHtml(j.jobId)}">${text}</button>`;
+      // A single-stream job has no progress to report until it ends.
+      const showPct = done || j.totalParts;
+      return `<div class="job-item">
         <div class="job-header">
-          <div class="job-filename" title="${j.filename}">${j.filename}</div>
-          <span class="badge ${badge}">${j.mode==='single'?'stream':'parallel'} · ${j.status}</span>
+          <div class="job-filename" title="${escapeHtml(j.filename)}">${escapeHtml(j.filename)}</div>
+          <span class="badge ${badgeClass}">${label}</span>
         </div>
+        <div class="job-source" title="${escapeHtml(j.sourceUrl)}">${escapeHtml(j.sourceUrl)}</div>
         <div class="progress"><div class="progress-bar ${barClass}" style="width:${pct}%"></div></div>
         <div class="job-stats">
-          <span>📊 ${pct}%</span>
+          ${showPct?`<span>📊 ${pct}%</span>`:''}
           ${j.totalSize?`<span>📦 ${fmtSize(j.totalSize)}</span>`:''}
           ${j.speed?`<span>⚡ ${j.speed}</span>`:''}
           ${j.totalParts?`<span>🧩 ${j.completedParts||0}/${j.totalParts}</span>`:''}
           ${j.eta?`<span>⏱ ETA ${j.eta}</span>`:''}
-          ${j.cpuTime?`<span>🖥 ${Math.round(j.cpuTime)}ms cpu</span>`:''}
         </div>
-        <div style="margin-top:6px;display:flex;gap:6px">
-          ${j.status==='downloading'?`<button class="btn btn-danger btn-sm" onclick="DL.abort(${i})">Cancel</button>`:''}
-          ${j.status==='completed'||j.status==='failed'||j.status==='aborted'?`<button class="btn btn-ghost btn-sm" onclick="DL.remove(${i})">Dismiss</button>`:''}
+        ${j.status==='failed' && j.error ? `<div class="job-error">${escapeHtml(j.error)}</div>` : ''}
+        <div class="job-actions">
+          ${j.status==='downloading' ? btn('abort','Cancel','btn-danger') : ''}
+          ${j.status==='failed' || j.status==='aborted' ? btn('retry','Retry') : ''}
+          ${done ? btn('show','Show in Files') : ''}
+          ${j.status!=='downloading' ? btn('remove','Dismiss') : ''}
         </div>
       </div>`;
     }).join('');
@@ -785,10 +828,11 @@ const DL = {
 
   async start() {
     const url = $('#dlUrl').value.trim();
-    let name = $('#dlName').value.trim();
+    let name = $('#dlName').value.trim() || nameFromUrl(url);
     const prefix = $('#dlPrefix').value.trim();
-    const force = $('#dlForce').checked;
-    if (!url || !name) return toast('Fill in URL and filename', 'error');
+    if (!url) return toast('Enter a source URL', 'error');
+    if (!/^https?:\/\//i.test(url)) return toast('The URL must start with http:// or https://', 'error');
+    if (!name) return toast('Enter a filename to save as', 'error');
 
     if (prefix) {
       const p = prefix.startsWith('/') ? prefix : '/' + prefix;
@@ -799,57 +843,121 @@ const DL = {
 
     const btn = $('#dlStartBtn');
     btn.disabled = true;
+    // The folder stays filled in: several downloads often go to the same place.
+    if (await this.submit(url, name, $('#dlForce').checked)) {
+      $('#dlUrl').value = '';
+      $('#dlName').value = '';
+      $('#dlForce').checked = false;
+    }
+    btn.disabled = false;
+  },
 
+  // Starts one job; true if the server accepted it.
+  async submit(url, name, force) {
     try {
-      const data = await API.call('/api/jobs/init', { method:'POST', body:{ sourceUrl:url, filename:name, force } });
+      const data = await this.call('/api/jobs/init', { sourceUrl:url, filename:name, force });
 
       if (data.status === 'exists') {
-        toast('File already exists ('+fmtSize(data.size)+')', 'info');
-        btn.disabled = false;
-        return;
+        toast('File already exists ('+fmtSize(data.size)+'). Tick Overwrite to replace it.', 'info');
+        return false;
       }
 
       const job = {
-        jobId: data.jobId, filename: name, sourceUrl: url, mode: data.mode,
+        jobId: data.jobId, filename: name, sourceUrl: url, mode: data.mode, force,
         totalSize: data.totalSize, status: 'downloading', startedAt: Date.now(),
-        completedParts: 0, totalParts: data.ranges?.length || 0, cpuTime: 0
+        completedParts: 0, totalParts: data.ranges?.length || 0
       };
 
       this.jobs.unshift(job);
       this.saveJobs();
       this.render();
+      this.active.add(job.jobId);
 
       if (data.mode === 'single') {
         this.pollSingle(job);
       } else {
         this.runParallel(job, data.ranges);
       }
-
-      $('#dlUrl').value = '';
-      $('#dlPrefix').value = '';
-      $('#dlName').value = '';
+      return true;
     } catch(e) {
-      toast('Init failed: '+e.message, 'error');
+      toast('Could not start: '+e.message, 'error');
+      return false;
     }
-    btn.disabled = false;
   },
 
-  async pollSingle(job) {
-    const poll = setInterval(async () => {
+  // Job API call that waits out the server's per-minute request limit.
+  async call(path, body) {
+    for (;;) {
       try {
-        const s = await API.call('/api/jobs/status', { method:'POST', body:{ jobId:job.jobId }});
-        if (s.status === 'completed') {
+        return await API.call(path, { method:'POST', body:{ ...body } });
+      } catch(e) {
+        if (!e.message.startsWith('Too Many Requests')) throw e;
+        await new Promise(r=>setTimeout(r,10000));
+      }
+    }
+  },
+
+  settle(job, status, message) {
+    if (job.status !== 'downloading') return;
+    job.status = status;
+    job.error = status === 'failed' ? (message || 'Unknown error') : '';
+    this.active.delete(job.jobId);
+    job.speed = ''; job.eta = '';
+    this.saveJobs(); this.render();
+    if (status === 'completed') toast(job.filename+' downloaded!', 'success');
+    else if (status === 'failed') toast('Download failed: '+(message||'Unknown error'), 'error');
+  },
+
+  // Carries on the jobs that were still running when the page was closed.
+  resume() {
+    if (!API.key()) return;
+    this.jobs.filter(j => j.status === 'downloading' && !this.active.has(j.jobId)).forEach(j => {
+      this.active.add(j.jobId);
+      this.resumeJob(j);
+    });
+  },
+
+  async resumeJob(job) {
+    if (job.status !== 'downloading') return;
+    let s;
+    try {
+      s = await this.call('/api/jobs/status', { jobId:job.jobId });
+    } catch(e) {
+      // A refused key is not retried (each try counts as a failed login);
+      // entering a new one resumes. Anything else is tried again shortly.
+      if (isRefused(e)) return this.active.delete(job.jobId);
+      setTimeout(() => this.resumeJob(job), 5000);
+      return;
+    }
+    if (s.status === 'idle') return this.settle(job, 'failed', 'Job no longer exists');
+    if (s.status !== 'downloading') return this.settle(job, s.status, s.error);
+    if (s.mode === 'single') return this.pollSingle(job);
+
+    const done = new Set(s.doneParts);
+    const ranges = [];
+    for (let p = 1; p <= s.totalParts; p++) {
+      if (done.has(p)) continue;
+      const start = (p-1) * s.partSize;
+      ranges.push({ partNumber:p, start, end: Math.min(start + s.partSize, s.totalSize) - 1 });
+    }
+    job.completedParts = done.size;
+    job.totalParts = s.totalParts;
+    this.render();
+    this.runParallel(job, ranges);
+  },
+
+  pollSingle(job) {
+    const poll = setInterval(async () => {
+      if (job.status !== 'downloading') return clearInterval(poll);
+      try {
+        const s = await this.call('/api/jobs/status', { jobId:job.jobId });
+        if (s.status !== 'downloading') {
           clearInterval(poll);
-          job.status = 'completed';
-          this.saveJobs(); this.render();
-          toast(job.filename + ' downloaded!', 'success');
-        } else if (s.status === 'failed') {
-          clearInterval(poll);
-          job.status = 'failed';
-          this.saveJobs(); this.render();
-          toast('Download failed: '+(s.error||''), 'error');
+          this.settle(job, s.status === 'idle' ? 'failed' : s.status, s.error);
         }
-      } catch {}
+      } catch(e) {
+        if (isRefused(e)) { clearInterval(poll); this.active.delete(job.jobId); }
+      }
     }, 3000);
   },
 
@@ -857,79 +965,93 @@ const DL = {
     let idx = 0;
     const CONCURRENCY = 4;
     const startTime = Date.now();
+    let bytes = 0;
+    let remaining = ranges.reduce((n, r) => n + r.end - r.start + 1, 0);
+
+    // Stops the job and lets the server discard the parts it already has.
+    const fail = async (message) => {
+      if (job.status !== 'downloading') return;
+      this.settle(job, 'failed', message);
+      try { await this.call('/api/jobs/abort', { jobId:job.jobId }); } catch {}
+    };
 
     const next = async () => {
       while (idx < ranges.length) {
         if (job.status !== 'downloading') return;
         const range = ranges[idx++];
-        let retries = 0;
-        while (retries < 3) {
+        for (let attempt = 1; ; attempt++) {
           try {
-            const r = await API.call('/api/jobs/chunk', {
-              method:'POST',
-              body:{ jobId:job.jobId, partNumber:range.partNumber, start:range.start, end:range.end }
-            });
-            if (r.status === 'done') {
-              job.completedParts = (job.completedParts||0) + 1;
-              job.cpuTime = (job.cpuTime||0) + (r.cpuTime||0);
-              // Speed & ETA
-              const elapsed = (Date.now() - startTime) / 1000;
-              const bytes = job.completedParts * 20 * 1024 * 1024;
-              const speed = bytes / elapsed;
-              job.speed = fmtSize(speed)+'/s';
-              const remaining = job.totalSize - bytes;
-              if (speed > 0) { const secs = remaining/speed; job.eta = secs<60?Math.round(secs)+'s':Math.round(secs/60)+'m'; }
-              this.saveJobs(); this.render();
-              break;
-            } else if (r.status === 'failed') {
-              job.status = 'failed';
-              this.saveJobs(); this.render();
-              toast('Chunk failed: ' + (r.error || 'Unknown error'), 'error');
-              return;
-            }
+            const r = await this.call('/api/jobs/chunk', { jobId:job.jobId, partNumber:range.partNumber });
+            if (r.status !== 'done') throw new Error(r.error || 'Unknown error');
+            job.completedParts = Math.max(job.completedParts||0, r.completedParts);
+            job.cpuTime = (job.cpuTime||0) + (r.cpuTime||0);
+            // Speed & ETA
+            bytes += r.chunkSize;
+            remaining -= r.chunkSize;
+            const speed = bytes / ((Date.now() - startTime) / 1000);
+            job.speed = fmtSize(speed)+'/s';
+            if (speed > 0) { const secs = remaining/speed; job.eta = secs<60?Math.round(secs)+'s':Math.round(secs/60)+'m'; }
+            this.saveJobs(); this.render();
+            break;
           } catch(e) {
-            retries++;
-            if (retries >= 3) { job.status='failed'; this.saveJobs(); this.render(); toast('Chunk failed: '+e.message,'error'); return; }
-            await new Promise(r=>setTimeout(r,1000*retries));
+            if (job.status !== 'downloading') return;
+            if (attempt >= 3) return fail(e.message);
+            await new Promise(r=>setTimeout(r,1000*attempt));
           }
         }
       }
     };
 
-    const workers = Array.from({length:CONCURRENCY}, ()=>next());
-    await Promise.all(workers);
+    await Promise.all(Array.from({length:CONCURRENCY}, ()=>next()));
 
     if (job.status !== 'downloading') return;
 
     // Finalize
     try {
-      await API.call('/api/jobs/finish', { method:'POST', body:{ jobId:job.jobId }});
-      job.status = 'completed';
-      job.speed = ''; job.eta = '';
-      this.saveJobs(); this.render();
-      toast(job.filename+' downloaded!','success');
+      await this.call('/api/jobs/finish', { jobId:job.jobId });
+      this.settle(job, 'completed');
     } catch(e) {
-      job.status = 'failed';
-      this.saveJobs(); this.render();
-      toast('Finalize failed: '+e.message,'error');
+      fail(e.message);
     }
   },
 
-  async abort(idx) {
-    const job = this.jobs[idx];
-    if (!job) return;
-    try { await API.call('/api/jobs/abort', { method:'POST', body:{ jobId:job.jobId }}); } catch {}
-    job.status = 'aborted';
-    this.saveJobs(); this.render();
+  async abort(job) {
+    try {
+      const r = await this.call('/api/jobs/abort', { jobId:job.jobId });
+      if (r.status === 'completed') return this.settle(job, 'completed');
+    } catch(e) {
+      return toast('Cancel failed: '+e.message, 'error');
+    }
+    this.settle(job, 'aborted');
     toast('Download cancelled','info');
   },
 
-  remove(idx) {
-    this.jobs.splice(idx,1);
+  async retry(job) {
+    if (await this.submit(job.sourceUrl, job.filename, job.force)) this.remove(job);
+  },
+
+  show(job) {
+    FM.path = job.filename.slice(0, job.filename.lastIndexOf('/') + 1).replace(/^\/$/, '');
+    $('#fileSearch').value = '';
+    $('[data-tab="files"]').click();
+  },
+
+  remove(job) {
+    this.jobs = this.jobs.filter(j => j !== job);
+    this.saveJobs(); this.render();
+  },
+
+  clearFinished() {
+    this.jobs = this.jobs.filter(j => j.status === 'downloading');
     this.saveJobs(); this.render();
   }
 };
+onAction('#jobsList', (act, el) => {
+  const job = DL.jobs.find(j => j.jobId === el.dataset.id);
+  if (job) DL[act](job);
+});
 DL.render();
+DL.resume();
 
 // ===========================================================================
 // UPLOAD MANAGER (UL)
@@ -969,7 +1091,7 @@ const UL = {
     c.innerHTML = this.queue.map(u => {
       const cls = u.status==='done'?'done':u.status==='error'?'fail':'';
       return `<div class="upload-item">
-        <span class="uname" title="${u.path}">${u.status==='uploading'?'⏳':u.status==='done'?'✅':'📄'} ${u.path}</span>
+        <span class="uname" title="${escapeHtml(u.path)}">${u.status==='uploading'?'⏳':u.status==='done'?'✅':'📄'} ${escapeHtml(u.path)}</span>
         <span style="font-size:12px;color:var(--c-muted)">${fmtSize(u.file.size)}</span>
         <div class="progress"><div class="progress-bar ${cls}" style="width:${u.progress}%"></div></div>
       </div>`;
@@ -1105,7 +1227,7 @@ const FM = {
       this.renderBreadcrumbs();
       $('#loadMoreBtn').style.display = data.truncated ? '' : 'none';
     } catch(e) {
-      $('#filesContainer').innerHTML = '<div class="empty-state">Error: '+e.message+'</div>';
+      $('#filesContainer').innerHTML = '<div class="empty-state">Error: '+escapeHtml(e.message)+'</div>';
     }
   },
 
@@ -1145,11 +1267,11 @@ const FM = {
 
   renderBreadcrumbs() {
     const parts = this.path.split('/').filter(Boolean);
-    let html = `<a onclick="FM.navigate('')">🏠 Root</a>`;
-    let acc = '';
+    let html = `<a href="#" data-act="navigate" data-key="">🏠 Root</a>`;
+    let acc = '/';
     parts.forEach((p) => {
       acc += p + '/';
-      html += `<span class="crumb-sep">/</span><a onclick="FM.navigate('${acc}')">${escapeHtml(p)}</a>`;
+      html += `<span class="crumb-sep">/</span><a href="#" data-act="navigate" data-key="${escapeHtml(acc)}">${escapeHtml(p)}</a>`;
     });
     $('#breadcrumbs').innerHTML = html;
     const nF = this.folders.length, nFile = this.files.length;
@@ -1166,33 +1288,27 @@ const FM = {
     // prefix strip below removes that leading slash instead of being a no-op.
     const prefix = this.path || '/';
     let rows = '';
+    const btn = (act, key, icon, label, style='') =>
+      `<button class="act" data-act="${act}" data-key="${escapeHtml(key)}" title="${label}" aria-label="${label}" style="${style}">${icon}</button>`;
+    const danger = 'color:var(--c-danger)';
     // Folders
     this.folders.forEach(f => {
       const name = f.replace(prefix,'').replace(/\/$/,'');
-      rows += `<tr class="folder-row" ondblclick="FM.navigate('${f}')">
-        <td><input type="checkbox" disabled></td>
-        <td class="fname" onclick="FM.navigate('${f}')">📁 ${escapeHtml(name)}</td><td>—</td><td>—</td>
-        <td class="actions"><button class="act" onclick="FM.navigate('${f}')" title="Open">📂</button>
-        <button class="act" onclick="FM.deleteFolder('${f}')" title="Delete" style="color:var(--c-danger)">✕</button></td></tr>`;
+      rows += `<tr class="folder-row">
+        <td><input type="checkbox" disabled aria-hidden="true"></td>
+        <td class="fname" data-act="navigate" data-key="${escapeHtml(f)}">📁 ${escapeHtml(name)}</td><td>—</td><td>—</td>
+        <td class="actions">${btn('navigate',f,'📂','Open')}${btn('deleteFolder',f,'✕','Delete folder',danger)}</td></tr>`;
     });
     // Files
     this.files.forEach(f => {
       const name = f.key.replace(prefix,'');
       const sel = this.selected.has(f.key);
       rows += `<tr>
-        <td><input type="checkbox" ${sel?'checked':''} onchange="FM.toggleSelect('${f.key}',this.checked)"></td>
-        <td class="fname" title="${escapeHtml(f.key)}" onclick="FM.preview('${f.key}')">${fileIcon(name)} ${escapeHtml(name)}</td>
+        <td><input type="checkbox" ${sel?'checked':''} data-select="${escapeHtml(f.key)}" aria-label="Select ${escapeHtml(name)}"></td>
+        <td class="fname" title="${escapeHtml(f.key)}" data-act="preview" data-key="${escapeHtml(f.key)}">${fileIcon(name)} ${escapeHtml(name)}</td>
         <td>${fmtSize(f.size)}</td>
         <td>${fmtDate(f.uploaded)}</td>
-        <td class="actions">
-          <button class="act" onclick="FM.preview('${f.key}')" title="Preview">👁️</button>
-          <button class="act" onclick="FM.download('${f.key}')" title="Download">⬇️</button>
-          <button class="act" onclick="FM.openRename('${f.key}')" title="Rename">✏️</button>
-          <button class="act" onclick="FM.openMove('${f.key}')" title="Move">📦</button>
-          <button class="act" onclick="FM.openCopy('${f.key}')" title="Copy">📋</button>
-          <button class="act" onclick="FM.openShare('${f.key}')" title="Share">🔗</button>
-          <button class="act" onclick="FM.deleteFile('${f.key}')" title="Delete" style="color:var(--c-danger)">✕</button>
-        </td></tr>`;
+        <td class="actions">${btn('preview',f.key,'👁️','Preview')}${btn('download',f.key,'⬇️','Download')}${btn('openRename',f.key,'✏️','Rename')}${btn('openMove',f.key,'📦','Move')}${btn('openCopy',f.key,'📋','Copy')}${btn('openShare',f.key,'🔗','Share')}${btn('deleteFile',f.key,'✕','Delete',danger)}</td></tr>`;
     });
     $('#filesContainer').innerHTML = `<table class="file-table">
       <thead><tr><th style="width:30px"><input type="checkbox" onchange="FM.selectAll(this.checked)"></th>
@@ -1212,7 +1328,7 @@ const FM = {
     let cards = '';
     this.folders.forEach(f => {
       const name = f.replace(prefix,'').replace(/\/$/,'');
-      cards += `<div class="file-card" ondblclick="FM.navigate('${f}')">
+      cards += `<div class="file-card" tabindex="0" data-act="navigate" data-key="${escapeHtml(f)}">
         <div class="icon">📁</div><div class="name">${escapeHtml(name)}</div></div>`;
     });
     this.files.forEach(f => {
@@ -1220,10 +1336,10 @@ const FM = {
       const sel = this.selected.has(f.key);
       const ext = (name.split('.').pop()||'').toLowerCase();
       const thumb = IMG_EXTS.includes(ext)
-        ? `<img class="thumb" src="${this.getUrl(f.key)}" loading="lazy" alt="" onerror="this.outerHTML='<div class=&quot;icon&quot;>${fileIcon(name)}</div>'">`
+        ? `<img class="thumb" src="${escapeHtml(this.getUrl(f.key))}" loading="lazy" alt="" onerror="this.outerHTML='<div class=&quot;icon&quot;>🖼️</div>'">`
         : `<div class="icon">${fileIcon(name)}</div>`;
-      cards += `<div class="file-card" ondblclick="FM.preview('${f.key}')">
-        <input type="checkbox" ${sel?'checked':''} onchange="event.stopPropagation();FM.toggleSelect('${f.key}',this.checked)">
+      cards += `<div class="file-card" tabindex="0" data-act="preview" data-key="${escapeHtml(f.key)}">
+        <input type="checkbox" ${sel?'checked':''} data-select="${escapeHtml(f.key)}" aria-label="Select ${escapeHtml(name)}">
         ${thumb}
         <div class="name" title="${escapeHtml(f.key)}">${escapeHtml(name)}</div>
         <div class="size">${fmtSize(f.size)}</div></div>`;
@@ -1388,14 +1504,23 @@ const FM = {
 
     if (IMG_EXTS.includes(ext)) {
       c.innerHTML = `<div class="preview-image-wrap">
-        <img class="preview-image" src="${url}" onload="this.closest('.preview-image-wrap').classList.add('loaded')" onerror="this.closest('.preview-image-wrap').innerHTML='<div class=&quot;preview-error&quot;>Failed to load image</div>'">
+        <img class="preview-image" src="${escapeHtml(url)}" onload="this.closest('.preview-image-wrap').classList.add('loaded')" onerror="this.closest('.preview-image-wrap').innerHTML='<div class=&quot;preview-error&quot;>Failed to load image</div>'">
       </div>`;
     } else if (VIDEO_EXTS.includes(ext)) {
-      c.innerHTML = `<video class="preview-media" src="${url}" controls autoplay></video>`;
+      c.innerHTML = `<video class="preview-media" src="${escapeHtml(url)}" controls autoplay></video>`;
     } else if (AUDIO_EXTS.includes(ext)) {
-      c.innerHTML = `<div class="preview-audio-wrap"><div class="icon">🎵</div><audio class="preview-audio" src="${url}" controls autoplay></audio></div>`;
+      c.innerHTML = `<div class="preview-audio-wrap"><div class="icon">🎵</div><audio class="preview-audio" src="${escapeHtml(url)}" controls autoplay></audio></div>`;
     } else if (PDF_EXTS.includes(ext)) {
-      c.innerHTML = `<iframe class="preview-pdf" src="${url}"></iframe>`;
+      // /get/ sends files as attachments, which an iframe would download
+      // instead of showing, so hand it the bytes as a PDF blob.
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const blob = new Blob([await res.arrayBuffer()], { type:'application/pdf' });
+        c.innerHTML = `<iframe class="preview-pdf" src="${URL.createObjectURL(blob)}"></iframe>`;
+      } catch(e) {
+        c.innerHTML = '<div class="preview-error">Failed to load file: ' + escapeHtml(e.message) + '</div>';
+      }
     } else if (TEXT_EXTS.includes(ext)) {
       try {
         const res = await fetch(url);
@@ -1486,6 +1611,18 @@ const FM = {
   }
 };
 
+// Clicks on rows, cards, buttons and breadcrumbs
+['#filesContainer', '#breadcrumbs'].forEach(sel => {
+  onAction(sel, (act, el) => FM[act](el.dataset.key));
+  $(sel).addEventListener('click', e => { if (e.target.closest('a')) e.preventDefault(); });
+});
+$('#filesContainer').addEventListener('change', e => {
+  if (e.target.dataset.select !== undefined) FM.toggleSelect(e.target.dataset.select, e.target.checked);
+});
+// A checkbox inside a grid card must not also open the card.
+$('#filesContainer').addEventListener('click', e => { if (e.target.matches('input')) e.stopPropagation(); }, true);
+$('#filesContainer').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('.file-card')) e.target.click(); });
+
 // Search & sort events
 let searchTimer;
 $('#fileSearch').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(()=>FM.load(), 300); });
@@ -1508,12 +1645,12 @@ const SH = {
           <div class="sf" title="${escapeHtml(s.filename)}">${escapeHtml(s.filename)}</div>
           <span style="font-size:12px;color:var(--c-muted)">Code: <strong>${escapeHtml(s.code)}</strong></span>
           <span style="font-size:12px">${exp}</span>
-          <button class="btn btn-ghost btn-sm" onclick="navigator.clipboard.writeText('${fullUrl}');toast('Copied','success')">Copy</button>
-          <button class="btn btn-danger btn-sm" onclick="SH.revoke('${s.token}')">Revoke</button>
+          <button class="btn btn-ghost btn-sm" data-act="copy" data-value="${escapeHtml(fullUrl)}">Copy</button>
+          <button class="btn btn-danger btn-sm" data-act="revoke" data-value="${escapeHtml(s.token)}">Revoke</button>
         </div>`;
       }).join('');
     } catch(e) {
-      $('#sharesList').innerHTML = '<div class="empty-state">Error: '+e.message+'</div>';
+      $('#sharesList').innerHTML = '<div class="empty-state">Error: '+escapeHtml(e.message)+'</div>';
     }
   },
 
@@ -1548,6 +1685,11 @@ const SH = {
   }
 };
 
+onAction('#sharesList', (act, el) => {
+  if (act === 'revoke') return SH.revoke(el.dataset.value);
+  navigator.clipboard.writeText(el.dataset.value).then(() => toast('Copied','success'));
+});
+
 // ===========================================================================
 // ADMIN PANEL (ADMIN)
 // ===========================================================================
@@ -1564,14 +1706,9 @@ const ADMIN = {
 
   fill(s) {
     $('#setSiteTitle').value = s.siteTitle || '';
-    $('#setMaxUpload').value = s.maxUploadSizeMB;
-    $('#setRateLimit').value = s.rateLimitPerMinute;
     $('#setShareHours').value = s.defaultShareHours;
-    $('#setWebdavRoot').value = s.webdavRootPath || '/';
-    $('#setWebdavEnabled').checked = !!s.webdavEnabled;
     $('#setAllowShares').checked = !!s.allowPublicShares;
     $('#setMaintenance').checked = !!s.maintenanceMode;
-    $('#uploadLimitNote').textContent = `Multiple files supported · WebDAV max ${s.maxUploadSizeMB}MB per file`;
   },
 
   async save() {
@@ -1579,11 +1716,7 @@ const ADMIN = {
     btn.disabled = true;
     const body = {
       siteTitle: $('#setSiteTitle').value.trim(),
-      maxUploadSizeMB: parseInt($('#setMaxUpload').value, 10),
-      rateLimitPerMinute: parseInt($('#setRateLimit').value, 10),
       defaultShareHours: parseInt($('#setShareHours').value, 10),
-      webdavRootPath: $('#setWebdavRoot').value.trim() || '/',
-      webdavEnabled: $('#setWebdavEnabled').checked,
       allowPublicShares: $('#setAllowShares').checked,
       maintenanceMode: $('#setMaintenance').checked,
     };
@@ -1623,13 +1756,20 @@ dlgPreview.addEventListener('close', () => {
   $('#previewContent').querySelectorAll('video,audio').forEach(el => { try { el.pause(); } catch {} });
 });
 
-// Auto-fill filename from URL
+$('#dlForm').addEventListener('submit', e => { e.preventDefault(); if (!$('#dlStartBtn').disabled) DL.start(); });
+
+// Auto-fill the filename from the URL, until the user types their own
+let autoName = '';
 $('#dlUrl').addEventListener('input', () => {
-  const v = $('#dlUrl').value.trim();
-  if (!$('#dlName').value && v) {
-    try { const u = new URL(v); const n = u.pathname.split('/').pop(); if(n && n.includes('.')) $('#dlName').value = decodeURIComponent(n); } catch{}
-  }
+  if ($('#dlName').value && $('#dlName').value !== autoName) return;
+  autoName = nameFromUrl($('#dlUrl').value.trim());
+  $('#dlName').value = autoName;
 });
+
+// Enter confirms a dialog
+[dlgMkdir, dlgRename, dlgMove, dlgCopy, dlgShare].forEach(d => d.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); d.querySelector('.btns .btn-primary').click(); }
+}));
 
 // Load files on first visit to tab
 // (handled by tab click handler)

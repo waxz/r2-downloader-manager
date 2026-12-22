@@ -25,35 +25,14 @@ function decodeRequestValue(value) {
 function ensureLeadingSlash(value) {
   return normalizeStoragePath(value);
 }
-// Distinguishes a browser navigating to "/" (which should see the admin
-// frontend) from a WebDAV client mounting "/" as its root (which needs the
-// real WebDAV response — a directory listing, or a 401 Basic-Auth challenge
-// carrying the DAV capability headers — to be able to connect at all).
-// Mirrors the same heuristic fetch_webdav's own auth layer already uses
-// (see the User-Agent check next to verifyWebDAVCredentials in webdav.js)
-// so both layers agree on who counts as a browser.
-function looksLikeBrowserRequest(request) {
-  // A request already carrying WebDAV Basic Auth credentials (e.g. a
-  // client reconnecting with cached credentials) is unambiguously a
-  // WebDAV client, regardless of what its User-Agent claims.
-  const authHeader = request.headers.get("Authorization") || "";
-  if (authHeader.startsWith("Basic ")) return false;
-  const userAgent = request.headers.get("User-Agent") || "";
-  return /Mozilla|Chrome|Safari/i.test(userAgent);
-}
 import {
-  fetch_webdav,
   normalizeStoragePath,
-  normalizeStorageKey,
   joinStoragePath,
-  ensureR2CompatibleStorage,
-  getParentPath,
   getSettings,
   saveSettings,
   DEFAULT_SETTINGS,
   timingSafeEqual,
-  normalizeWebdavRoot,
-} from "./webdav.js";
+} from "./storage.js";
 import { fetch_mcp } from "./mcp.js";
 
 import { checkRateAndBan, recordAuthResult } from './security.js';
@@ -79,43 +58,6 @@ const REPO_NAME = "r2-downloader-manager";
 // MAIN WORKER
 // ============================================================================
 
-async function ensureWorkerStorage(env) {
-  if (env && env.WEBDAV_STORAGE) {
-    ensureR2CompatibleStorage(env);
-  }
-}
-
-// WebDAV (src/webdav.js) recognizes a directory exclusively via a "<path>_dir"
-// marker key — it has no concept of the REST API's own ".emptydir" convention
-// or of inferring directories from real nested keys. Writes coming from this
-// file (uploads, mkdir) must create these markers themselves, for every
-// ancestor up to and including `dirPath`, or the directory becomes invisible
-// to WebDAV clients (PROPFIND, GET-as-directory-listing) even though the
-// file manager can see it fine via R2's native prefix/delimiter grouping.
-async function ensureWebDAVDirMarkers(env, dirPath) {
-  const now = new Date().toISOString();
-  let dir = dirPath;
-  while (dir && dir !== "/") {
-    await env.WEBDAV_STORAGE.put(
-      `${dir}_dir`,
-      JSON.stringify({
-        type: "directory",
-        createdAt: now,
-        modifiedAt: now,
-      }),
-    );
-    dir = getParentPath(dir);
-  }
-  await env.WEBDAV_STORAGE.put(
-    `/_dir`,
-    JSON.stringify({
-      type: "directory",
-      createdAt: now,
-      modifiedAt: now,
-    }),
-  );
-}
-
 // Thrown by the storage-operation helpers below to carry the HTTP status
 // their caller should respond with (404 for "not found", 409 for "already
 // exists", etc.) through a single generic try/catch, rather than every
@@ -130,8 +72,7 @@ export class ApiError extends Error {
 
 // Shared by the REST /api/files/delete route and the MCP delete_file/
 // delete_directory tools. `keys` are deleted along with their "_meta"
-// sidecar; `prefixes` are folders, deleted recursively (however deep) the
-// same way WebDAV's own recursive COPY/MOVE walk a subtree, since a
+// sidecar; `prefixes` are folders, deleted recursively (however deep), since a
 // caller's one-level view of a folder isn't enough to enumerate everything
 // under it.
 export async function deleteFilesAndFolders(env, { keys = [], prefixes = [] } = {}) {
@@ -163,9 +104,7 @@ export async function deleteFilesAndFolders(env, { keys = [], prefixes = [] } = 
 }
 
 // Shared by the REST /api/files/mkdir route and the MCP create_directory
-// tool: writes both the ".emptydir" marker (used by /api/files' listing)
-// and the WebDAV "_dir" markers (see ensureWebDAVDirMarkers), so a folder
-// created either way is visible everywhere.
+// tool: an empty folder is represented by its ".emptydir" marker.
 export async function createDirectory(env, path) {
   const folderPath = normalizeStoragePath(path);
   const folderKey =
@@ -175,7 +114,6 @@ export async function createDirectory(env, path) {
   await env.WEBDAV_STORAGE.put(markerKey, new Uint8Array(0), {
     customMetadata: { type: "folder" },
   });
-  await ensureWebDAVDirMarkers(env, folderPath);
   return { created: folderKey };
 }
 
@@ -186,12 +124,6 @@ export async function writeFile(env, path, bytes, contentType = "application/oct
     httpMetadata: { contentType, contentLength: bytes.length },
     customMetadata: { source: "upload", timestamp: Date.now().toString() },
   });
-  const now = new Date().toISOString();
-  await env.WEBDAV_STORAGE.put(
-    `${filename}_meta`,
-    JSON.stringify({ type: "file", size: bytes.length, modifiedAt: now, contentType }),
-  );
-  await ensureWebDAVDirMarkers(env, getParentPath(filename));
   return { status: "uploaded", filename, size: bytes.length };
 }
 
@@ -237,8 +169,7 @@ export async function getFileInfo(env, key) {
 
 async function fetch_api(request, env) {
   try {
-    await ensureWorkerStorage(env);
-    const url = new URL(request.url);
+      const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
 
@@ -260,8 +191,6 @@ async function fetch_api(request, env) {
         repoName: REPO_NAME,
         siteTitle: settings.siteTitle,
         maintenanceMode: settings.maintenanceMode,
-        webdavEnabled: settings.webdavEnabled,
-        webdavRootPath: normalizeWebdavRoot(settings.webdavRootPath),
       });
     }
 
@@ -270,9 +199,7 @@ async function fetch_api(request, env) {
     // this used to skip the check entirely and leave every file/job/share
     // operation open to anyone who could reach the worker. Instead, treat
     // "not configured" the same as "wrong key" — deny access — so the
-    // management API is never accidentally exposed unauthenticated. This
-    // mirrors WebDAV's own fail-closed behavior when its credentials aren't
-    // configured (see verifyWebDAVCredentials in webdav.js).
+    // management API is never accidentally exposed unauthenticated.
     const authKey = env.AUTH_KEY || env.APIKEYSECRET;
     // Prefer the header: some routes (e.g. /api/files/info) have their own
     // "key" query parameter for an unrelated purpose (the storage key being
@@ -517,18 +444,14 @@ async function fetch_api(request, env) {
 // ============================================================================
 // CORS
 // ============================================================================
-// A single set of headers applied to every response from every handler so
-// browser-based clients (web UIs, Claude.ai, custom dashboards) can call the
-// API, MCP, and WebDAV endpoints cross-origin. The broad method/header lists
-// cover REST, MCP (POST + x-api-key), and WebDAV (PROPFIND, COPY, MOVE, …)
-// in one place rather than duplicating across handlers.
+// A single set of headers applied to every API and MCP response so
+// browser-based clients (web UIs, Claude.ai, custom dashboards) can call them
+// cross-origin.
 export const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods":
-    "GET, HEAD, POST, PUT, DELETE, OPTIONS, COPY, MOVE, MKCOL, PROPFIND, PROPPATCH, LOCK, UNLOCK",
-  "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, x-api-key, Depth, Destination, Overwrite, DAV, If",
-  "Access-Control-Expose-Headers": "DAV, Allow, Content-Length, Content-Type, ETag",
+  "Access-Control-Allow-Methods": "GET, HEAD, POST, PUT, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, x-api-key",
+  "Access-Control-Expose-Headers": "Content-Length, Content-Type, ETag",
   "Access-Control-Max-Age": "86400",
 };
 
@@ -553,10 +476,6 @@ export default {
       if (rateCheck instanceof Response) return rateCheck;
 
       // CORS preflight: browsers send OPTIONS before any cross-origin request.
-      // /api and /mcp have no OPTIONS semantics of their own, so we answer
-      // immediately with 204. WebDAV *does* use OPTIONS to advertise DAV
-      // capabilities, so we let fetch_webdav handle it and add CORS headers
-      // to its response via withCors() below.
       if (
         method === "OPTIONS" &&
         (path.startsWith("/api") || path === "/mcp" || path.startsWith("/get/") || path.startsWith("/s/"))
@@ -569,31 +488,21 @@ export default {
 
       //-- API
       // "/get/<name>" is a plain, API-key-gated download link handled inside
-      // fetch_api (see below); it must be routed there explicitly or it
-      // falls through to the WebDAV handler further down, which would
-      // instead require WebDAV Basic Auth and treat "get" as a literal
-      // folder name in the file tree.
+      // fetch_api.
       if (path.startsWith("/api") || path.startsWith("/get/"))
         return withCors(await fetch_api(request, env));
 
       // MCP (Model Context Protocol) server: lets an MCP client (e.g. an
       // AI agent) list/read/write/delete/move files in this bucket as
-      // tools, over the same API key auth /api/* uses. Routed explicitly
-      // for the same reason "/get/" is above — otherwise it falls through
-      // to WebDAV, which would require Basic Auth and treat "mcp" as a
-      // literal folder name.
+      // tools, over the same API key auth /api/* uses.
       if (path === "/mcp") return withCors(await fetch_mcp(request, env));
 
       if (
         (path === "/" || path === "/index.html") &&
-        ["GET", "HEAD"].includes(method) &&
-        looksLikeBrowserRequest(request)
+        ["GET", "HEAD"].includes(method)
       ) {
         return env.ASSETS.fetch(request);
       }
-
-      //-- Webdav (OPTIONS passes through here so DAV capability headers are preserved)
-      if (path.startsWith("/")) return withCors(await fetch_webdav(request, env));
 
       return withCors(jsonError("Not Found: " + path, 404));
     } catch (e) {
@@ -606,7 +515,6 @@ export default {
 // Route Handlers
 // ============================================================================
 async function handlePublicShare(url, env) {
-  await ensureWorkerStorage(env);
   const settings = await getSettings(env);
   if (settings.maintenanceMode) {
     return new Response("Service is currently in maintenance mode", { status: 503 });
@@ -653,7 +561,7 @@ export async function handleListFiles(url, env) {
   // keeps the delimiter grouping relative to it, exactly like it already is
   // for any non-root prefix below.
   let storagePrefix =
-    normalizedPrefix === "/" ? "/" : normalizeStorageKey(normalizedPrefix);
+    normalizedPrefix === "/" ? "/" : normalizeStoragePath(normalizedPrefix);
   if (storagePrefix && delimiter && !storagePrefix.endsWith("/")) {
     storagePrefix += "/";
   }
@@ -860,7 +768,9 @@ async function handleCreateShare(request, env) {
   const code =
     customCode || crypto.randomUUID().replace(/-/g, "").substring(0, 8);
   const expires = hours >= 999 ? null : Date.now() + hours * 3600000;
-  const token = btoa(body.filename)
+  // btoa() only takes Latin-1, so encode the name as UTF-8 first.
+  const bytes = new TextEncoder().encode(body.filename);
+  const token = btoa(String.fromCharCode(...bytes))
     .replace(/=/g, "")
     .replace(/\+/g, "-")
     .replace(/\//g, "_");
@@ -884,14 +794,22 @@ async function handleCreateShare(request, env) {
 function getDownloadHeaders(obj, filename) {
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
+  // Header values must be ASCII: a plain fallback, plus the real name encoded.
+  const name = baseName(filename);
+  const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
+  const encoded = encodeURIComponent(name).replace(/'/g, "%27");
   headers.set(
     "Content-Disposition",
-    `attachment; filename="${baseName(filename)}"`,
+    `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`,
   );
   headers.set("Content-Length", String(obj.size));
   headers.set("Cache-Control", "no-store");
   return headers;
 }
+
+const CHUNK = 20 * 1024 * 1024; // part size for parallel (ranged) downloads
+const STREAM_PART = 10 * 1024 * 1024; // buffer size when streaming multipart
+const MAX_SINGLE_PUT = 4.9 * 1024 * 1024 * 1024; // R2 caps one put() near 5 GiB
 
 // ============================================================================
 // DURABLE OBJECT: DownloadManager
@@ -900,6 +818,10 @@ export class DownloadManager {
   constructor(state, env) {
     this.state = state;
     this.env = env;
+    // In-memory state of a single-stream download. Lost if the object is
+    // evicted or redeployed, which is how doStatus() detects a dead job.
+    this.running = false;
+    this.controller = null;
   }
 
   async fetch(request) {
@@ -927,8 +849,6 @@ export class DownloadManager {
 
   async doInit(request) {
     const { sourceUrl, filename, jobId } = await request.json();
-    const CHUNK = 20 * 1024 * 1024;
-
     let head = null;
     let totalSize = 0;
     let contentType = "application/octet-stream";
@@ -994,6 +914,8 @@ export class DownloadManager {
     }
 
     if (!rangeOk || totalSize === 0 || totalSize < CHUNK) {
+      this.running = true;
+      this.controller = new AbortController();
       await this.state.storage.put("status", {
         mode: "single",
         status: "downloading",
@@ -1025,6 +947,7 @@ export class DownloadManager {
       sourceUrl,
       totalSize,
       totalParts: ranges.length,
+      partSize: CHUNK,
     });
     await this.state.storage.put("status", {
       mode: "parallel",
@@ -1042,37 +965,70 @@ export class DownloadManager {
 
   async doChunk(request, cpuStart) {
     try {
-      const { partNumber, start, end } = await request.json();
+      const { partNumber } = await request.json();
       const job = await this.state.storage.get("job");
       if (!job) return jsonOk({ status: "failed", error: "No active job" });
       if (await this.state.storage.get("aborted"))
         return jsonOk({ status: "failed", error: "Job aborted" });
+      if (
+        !Number.isInteger(partNumber) ||
+        partNumber < 1 ||
+        partNumber > job.totalParts
+      )
+        return jsonOk({ status: "failed", error: "Invalid part number" });
+
+      // The byte range follows from the part number; the client's is ignored.
+      const partSize = job.partSize || CHUNK;
+      const start = (partNumber - 1) * partSize;
+      const end = Math.min(start + partSize, job.totalSize) - 1;
+      const chunkSize = end - start + 1;
+
+      const res = await fetch(job.sourceUrl, {
+        headers: { Range: `bytes=${start}-${end}`, "Accept-Encoding": "identity" },
+      });
+      // Only a 206 for exactly these bytes of the same-sized file will do: a
+      // 200 is the whole file, which would be stored as one part.
+      const range = /^bytes (\d+)-(\d+)\/(\d+|\*)$/.exec(
+        res.headers.get("content-range") || "",
+      );
+      const length = res.headers.get("content-length");
+      if (
+        res.status !== 206 ||
+        !range ||
+        Number(range[1]) !== start ||
+        Number(range[2]) !== end ||
+        (range[3] !== "*" && Number(range[3]) !== job.totalSize) ||
+        (length !== null && Number(length) !== chunkSize)
+      ) {
+        await res.body?.cancel();
+        return jsonOk({
+          status: "failed",
+          error: `Source did not return bytes ${start}-${end} (HTTP ${res.status})`,
+        });
+      }
 
       const mp = this.env.WEBDAV_STORAGE.resumeMultipartUpload(
         job.filename,
         job.uploadId,
       );
-      const res = await fetch(job.sourceUrl, {
-        headers: { Range: `bytes=${start}-${end}` },
-      });
-      if (res.status !== 206 && res.status !== 200) {
-        return jsonOk({
-          status: "failed",
-          error: "Range request failed: " + res.status,
-        });
-      }
-
       const part = await mp.uploadPart(partNumber, res.body);
+      if (await this.state.storage.get("aborted"))
+        return jsonOk({ status: "failed", error: "Job aborted" });
       await this.state.storage.put(`part_${partNumber}`, {
         partNumber,
         etag: part.etag,
       });
 
-      const chunkSize = end - start + 1;
+      // Counted from the stored parts, so a retried part is not counted twice.
+      const completedParts = (await this.state.storage.list({ prefix: "part_" }))
+        .size;
       const status = await this.state.storage.get("status");
-      if (status) {
-        status.completedParts = (status.completedParts || 0) + 1;
-        status.bytesDownloaded = (status.bytesDownloaded || 0) + chunkSize;
+      if (status?.status === "downloading") {
+        status.completedParts = completedParts;
+        status.bytesDownloaded = Math.min(
+          completedParts * partSize,
+          job.totalSize,
+        );
         await this.state.storage.put("status", status);
       }
 
@@ -1080,6 +1036,7 @@ export class DownloadManager {
         status: "done",
         partNumber,
         chunkSize,
+        completedParts,
         cpuTime: performance.now() - cpuStart,
       });
     } catch (e) {
@@ -1089,13 +1046,23 @@ export class DownloadManager {
 
   async doFinish() {
     const job = await this.state.storage.get("job");
-    if (!job) return jsonError("No active job", 404);
+    if (!job) {
+      // A repeated finish (lost response, second tab) is not an error.
+      const status = await this.state.storage.get("status");
+      if (status?.status === "completed")
+        return jsonOk({ status: "completed", filename: status.filename });
+      return jsonError("No active job", 404);
+    }
 
     const partEntries = await this.state.storage.list({ prefix: "part_" });
     const parts = Array.from(partEntries.values()).sort(
       (a, b) => a.partNumber - b.partNumber,
     );
-    if (!parts.length) return jsonError("No parts uploaded");
+    if (parts.length !== job.totalParts)
+      return jsonError(
+        `Download incomplete: ${parts.length} of ${job.totalParts} parts`,
+        409,
+      );
 
     const mp = this.env.WEBDAV_STORAGE.resumeMultipartUpload(
       job.filename,
@@ -1120,33 +1087,84 @@ export class DownloadManager {
 
   async doStatus() {
     const status = await this.state.storage.get("status");
-    return jsonOk(status || { status: "idle" });
+    if (!status) return jsonOk({ status: "idle" });
+    if (status.status !== "downloading") return jsonOk(status);
+
+    if (status.mode === "single" && !this.running) {
+      const failed = {
+        ...status,
+        status: "failed",
+        error: "Download was interrupted, start it again",
+      };
+      await this.state.storage.put("status", failed);
+      return jsonOk(failed);
+    }
+    if (status.mode === "parallel") {
+      // What a reloaded page needs to carry on where it left off.
+      const job = await this.state.storage.get("job");
+      const parts = await this.state.storage.list({ prefix: "part_" });
+      return jsonOk({
+        ...status,
+        partSize: job?.partSize || CHUNK,
+        doneParts: Array.from(parts.values(), (p) => p.partNumber),
+      });
+    }
+    return jsonOk(status);
   }
 
   async doAbort() {
+    const status = await this.state.storage.get("status");
+    // Too late to cancel: the file is already stored.
+    if (status?.status === "completed") return jsonOk({ status: "completed" });
+
     await this.state.storage.put("aborted", true);
+    this.controller?.abort();
     const job = await this.state.storage.get("job");
     if (job) {
       try {
-        this.env.WEBDAV_STORAGE.resumeMultipartUpload(
+        await this.env.WEBDAV_STORAGE.resumeMultipartUpload(
           job.filename,
           job.uploadId,
         ).abort();
-      } catch {}
+      } catch (e) {
+        console.warn("doAbort multipart abort failed:", e.message);
+      }
     }
-    await this.state.storage.put("status", { status: "aborted" });
+    await this.state.storage.put("status", { ...status, status: "aborted" });
     await this.state.storage.delete("job");
     return jsonOk({ status: "aborted" });
   }
 
   async singleStream(sourceUrl, filename, contentType) {
+    const signal = this.controller?.signal;
+    const options = {
+      httpMetadata: { contentType },
+      customMetadata: { source: sourceUrl, timestamp: Date.now().toString() },
+    };
     try {
-      const res = await fetch(sourceUrl);
-      const body = await res.arrayBuffer();
-      await this.env.WEBDAV_STORAGE.put(filename, body, {
-        httpMetadata: { contentType },
-        customMetadata: { source: sourceUrl, timestamp: Date.now().toString() },
+      const res = await fetch(sourceUrl, {
+        signal,
+        headers: { "Accept-Encoding": "identity" },
       });
+      if (res.status !== 200) {
+        await res.body?.cancel();
+        throw new Error(`Source returned HTTP ${res.status}`);
+      }
+      signal?.throwIfAborted();
+
+      const encoding = res.headers.get("content-encoding");
+      const length =
+        !encoding || encoding === "identity"
+          ? Number(res.headers.get("content-length")) || 0
+          : 0;
+      if (!res.body) {
+        await this.env.WEBDAV_STORAGE.put(filename, "", options);
+      } else if (length > 0 && length <= MAX_SINGLE_PUT) {
+        // Known length: R2 takes the stream as it arrives, in one operation.
+        await this.env.WEBDAV_STORAGE.put(filename, res.body, options);
+      } else {
+        await this.streamMultipart(res.body, filename, options, length, signal);
+      }
       await this.state.storage.put("status", {
         mode: "single",
         status: "completed",
@@ -1154,12 +1172,71 @@ export class DownloadManager {
         finished: Date.now(),
       });
     } catch (e) {
-      await this.state.storage.put("status", {
-        mode: "single",
-        status: "failed",
+      // A cancelled download keeps the "aborted" status doAbort() wrote.
+      if (!(await this.state.storage.get("aborted"))) {
+        await this.state.storage.put("status", {
+          mode: "single",
+          status: "failed",
+          filename,
+          error: e.message,
+        });
+      }
+    } finally {
+      this.running = false;
+    }
+  }
+
+  // For sources with no usable length (or too big for one put): holds one
+  // part in memory at a time.
+  async streamMultipart(body, filename, options, expected, signal) {
+    const reader = body.getReader();
+    const parts = [];
+    let upload = null;
+    let buffer = new Uint8Array(STREAM_PART);
+    let used = 0;
+    let total = 0;
+    const flush = async () => {
+      upload ??= await this.env.WEBDAV_STORAGE.createMultipartUpload(
         filename,
-        error: e.message,
-      });
+        options,
+      );
+      parts.push(
+        await upload.uploadPart(parts.length + 1, buffer.subarray(0, used)),
+      );
+      buffer = new Uint8Array(STREAM_PART);
+      used = 0;
+    };
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        signal?.throwIfAborted();
+        if (done) break;
+        total += value.byteLength;
+        for (let offset = 0; offset < value.byteLength; ) {
+          const n = Math.min(STREAM_PART - used, value.byteLength - offset);
+          buffer.set(value.subarray(offset, offset + n), used);
+          used += n;
+          offset += n;
+          if (used === STREAM_PART) await flush();
+        }
+      }
+      if (expected && total !== expected)
+        throw new Error(`Source ended early: ${total} of ${expected} bytes`);
+      if (!upload) {
+        await this.env.WEBDAV_STORAGE.put(
+          filename,
+          buffer.subarray(0, used),
+          options,
+        );
+        return;
+      }
+      if (used) await flush();
+      signal?.throwIfAborted();
+      await upload.complete(parts);
+    } catch (e) {
+      await upload?.abort();
+      await reader.cancel().catch(() => {});
+      throw e;
     }
   }
 }
